@@ -1,0 +1,36 @@
+# Sliver credentials and local secrets
+gui.cfg
+*.cfg
+*.crt
+*.key
+*.pem
+*.p12
+*.pfx
+*.token
+.env
+.env.*
+!.env.example
+
+# Build artifacts
+/bin/
+/dist/
+/sliver-mcp
+/sliver-mcp.exe
+*.test
+*.out
+
+# Runtime state and operator artifacts
+*.db
+*.db-shm
+*.db-wal
+/work/
+/downloads/
+/screenshots/
+/dumps/
+/evidence/
+/implants/
+/evasion/
+
+# Editor and OS files
+.DS_Store
+*.swp
