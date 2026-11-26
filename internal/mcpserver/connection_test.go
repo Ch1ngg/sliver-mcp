@@ -24,11 +24,11 @@ type inventoryRPC struct {
 	jobs    *clientpb.Jobs
 	ops     *clientpb.Operators
 
-	httpRequests  []*clientpb.HTTPListenerReq
-	httpsRequests []*clientpb.HTTPListenerReq
-	dnsRequests   []*clientpb.DNSListenerReq
-	killJobIDs    []uint32
-	killRequests  []*sliverpb.KillReq
+	httpRequests   []*clientpb.HTTPListenerReq
+	httpsRequests  []*clientpb.HTTPListenerReq
+	dnsRequests    []*clientpb.DNSListenerReq
+	killJobIDs     []uint32
+	killRequests   []*sliverpb.KillReq
 	renameRequests []*clientpb.RenameReq
 }
 
@@ -130,7 +130,7 @@ func decodeInventoryResult(t *testing.T, result *mcp.CallToolResult) map[string]
 	return value
 }
 
-func TestConnectionRegistersOnlyTaskTwoConnectionTools(t *testing.T) {
+func TestConnectionRegistersTasksTwoAndThreeTools(t *testing.T) {
 	backend := &inventoryBackend{rpc: &inventoryRPC{}}
 	client := connectInventoryClient(t, backend, nil)
 	tools, err := client.ListTools(context.Background(), nil)
@@ -147,9 +147,13 @@ func TestConnectionRegistersOnlyTaskTwoConnectionTools(t *testing.T) {
 		"sliver_stop_job", "sliver_operators", "sliver_sessions", "sliver_session_info",
 		"sliver_beacons", "sliver_kill_session", "sliver_kill_beacon",
 		"sliver_rename_session", "sliver_rename_beacon",
+		"sliver_generate", "sliver_regenerate_implant", "sliver_implant_builds",
+		"sliver_execute", "sliver_execute_assembly", "sliver_execute_shellcode", "sliver_sideload",
+		"sliver_get_system", "sliver_make_token", "sliver_run_as", "sliver_impersonate",
+		"sliver_revert_to_self", "sliver_migrate", "sliver_terminate_process", "sliver_process_dump",
 	}
 	if len(names) != len(want) {
-		t.Fatalf("registered tools = %v, want exactly %d Task 2 tools", names, len(want))
+		t.Fatalf("registered tools = %v, want exactly %d Task 2 and Task 3 tools", names, len(want))
 	}
 	for _, name := range want {
 		found := false

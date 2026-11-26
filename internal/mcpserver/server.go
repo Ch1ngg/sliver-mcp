@@ -59,6 +59,8 @@ func New(options Options) *Service {
 	}
 	service.registerConnectionTools()
 	service.registerSessionTools()
+	service.registerImplantTools()
+	service.registerExecutionTools()
 	return service
 }
 
