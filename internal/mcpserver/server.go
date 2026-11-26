@@ -42,13 +42,13 @@ type Service struct {
 	closers   []io.Closer
 }
 
-// New constructs a service without registering placeholder tools.
+// New constructs a service and registers the implemented tools and resources.
 func New(options Options) *Service {
 	version := options.Version
 	if version == "" {
 		version = "dev"
 	}
-	return &Service{
+	service := &Service{
 		Server: mcp.NewServer(&mcp.Implementation{
 			Name:    "sliver-mcp",
 			Version: version,
@@ -57,6 +57,9 @@ func New(options Options) *Service {
 		state:   options.State,
 		workDir: options.WorkDir,
 	}
+	service.registerConnectionTools()
+	service.registerSessionTools()
+	return service
 }
 
 // addCloser registers resources such as pivots that must stop before the
