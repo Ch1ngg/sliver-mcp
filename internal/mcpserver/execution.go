@@ -165,6 +165,23 @@ func (s *Service) opsecPreflight(ctx context.Context, sessionID, tool string) (s
 	return decision.Warning, nil
 }
 
+type executeStatusError struct {
+	Status uint32
+	Stdout string
+	Stderr string
+}
+
+func (e *executeStatusError) Error() string {
+	message := fmt.Sprintf("command exited with status %d", e.Status)
+	if e.Stdout != "" {
+		message += "\n[stdout]\n" + e.Stdout
+	}
+	if e.Stderr != "" {
+		message += "\n[stderr]\n" + e.Stderr
+	}
+	return message
+}
+
 func (s *Service) executeOnSession(ctx context.Context, sessionID, exe string, args []string) (string, error) {
 	var result *sliverpb.Execute
 	rpcErr := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
@@ -180,6 +197,9 @@ func (s *Service) executeOnSession(ctx context.Context, sessionID, exe string, a
 	}
 	if err := embeddedResponseError(result.Response, nil); err != nil {
 		return "", err
+	}
+	if result.Status != 0 {
+		return "", &executeStatusError{Status: result.Status, Stdout: string(result.Stdout), Stderr: string(result.Stderr)}
 	}
 	var parts []string
 	if len(result.Stdout) > 0 {

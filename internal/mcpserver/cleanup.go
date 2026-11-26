@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/Ch1ngg/sliver-mcp/assets"
@@ -61,7 +60,9 @@ func parseCleanupManifest(data []byte) ([]string, error) {
 	return paths, nil
 }
 
-func (s *Service) removeCleanupPath(ctx context.Context, sessionID, path string) error {
+// removeCleanupPath reports whether a non-nil target response was received.
+// Only an embedded response error is eligible for file-level not-found mapping.
+func (s *Service) removeCleanupPath(ctx context.Context, sessionID, path string) (bool, error) {
 	var result *sliverpb.Rm
 	err := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
 		var err error
@@ -69,20 +70,20 @@ func (s *Service) removeCleanupPath(ctx context.Context, sessionID, path string)
 		return err
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if result == nil {
-		return fmt.Errorf("rm returned no response")
+		return false, fmt.Errorf("rm returned no response")
 	}
-	return embeddedResponseError(result.Response, nil)
+	if err := embeddedResponseError(result.Response, nil); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 func cleanupPathNotFound(err error) bool {
 	if err == nil {
 		return false
-	}
-	if os.IsNotExist(err) {
-		return true
 	}
 	message := strings.ToLower(err.Error())
 	for _, marker := range []string{"no such file", "file not found", "not found", "cannot find the file", "cannot find the path", "does not exist"} {
@@ -105,11 +106,11 @@ func (s *Service) cleanupTarget(ctx context.Context, _ *mcp.CallToolRequest, inp
 		Deleted: make([]string, 0, len(paths)), NotFound: make([]string, 0), Errors: make([]cleanupRemovalError, 0),
 	}
 	for _, path := range paths {
-		err := s.removeCleanupPath(ctx, input.SessionID, path)
+		targetResponse, err := s.removeCleanupPath(ctx, input.SessionID, path)
 		switch {
 		case err == nil:
 			report.Deleted = append(report.Deleted, path)
-		case cleanupPathNotFound(err):
+		case targetResponse && cleanupPathNotFound(err):
 			report.NotFound = append(report.NotFound, path)
 		default:
 			report.Errors = append(report.Errors, cleanupRemovalError{Path: path, Error: err.Error()})

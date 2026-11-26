@@ -40,6 +40,7 @@ type workflowRPC struct {
 	rmReqs           []*sliverpb.RmReq
 	rmErrs           map[string]error
 	rmResponseErrs   map[string]string
+	rmNilResponses   map[string]bool
 	killSessionErrs  map[string]error
 	killJobErrs      map[uint32]error
 	killedSessionIDs []string
@@ -110,6 +111,9 @@ func (f *workflowRPC) Rm(_ context.Context, req *sliverpb.RmReq, _ ...grpc.CallO
 	if err := f.rmErrs[req.Path]; err != nil {
 		return nil, err
 	}
+	if f.rmNilResponses[req.Path] {
+		return nil, nil
+	}
 	return &sliverpb.Rm{Response: &commonpb.Response{Err: f.rmResponseErrs[req.Path]}}, nil
 }
 
@@ -127,7 +131,21 @@ func discoveryFixture(req *sliverpb.ExecuteReq) (*sliverpb.Execute, error) {
 	output := "fixture output"
 	switch req.Path {
 	case "whoami":
-		output = "USER NAME: CORP\\alice\nGroup SID: S-1-5-32-544\n"
+		output = `USER INFORMATION
+----------------
+
+User Name    SID
+============ =============================================
+CORP\alice   S-1-5-21-1180699209-877415012-3182924384-1001
+
+
+GROUP INFORMATION
+-----------------
+
+Group Name               Type  SID          Attributes
+======================== ===== ============ ==================================================
+BUILTIN\Administrators   Alias S-1-5-32-544 Enabled by default, Enabled group, Group owner
+`
 	case "hostname":
 		output = "HOST01\n"
 	case "systeminfo":

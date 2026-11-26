@@ -106,16 +106,49 @@ func parseSystemInfo(text string) map[string]string {
 }
 
 func parseWhoami(text string) (username, domain string, isAdmin bool) {
+	structured := false
+	userInformation := false
+	userTable := false
+	setUser := func(user string) {
+		user = strings.TrimSpace(user)
+		if strings.Contains(user, `\`) {
+			domain, username, _ = strings.Cut(user, `\`)
+		} else if strings.Contains(user, "@") {
+			username, domain, _ = strings.Cut(user, "@")
+		} else {
+			username = user
+		}
+	}
 	for _, line := range strings.Split(text, "\n") {
 		stripped := strings.TrimSpace(line)
-		if strings.HasPrefix(stripped, "USER NAME:") {
-			user := strings.TrimSpace(strings.TrimPrefix(stripped, "USER NAME:"))
-			if strings.Contains(user, `\`) {
-				domain, username, _ = strings.Cut(user, `\`)
-			} else if strings.Contains(user, "@") {
-				username, domain, _ = strings.Cut(user, "@")
-			} else {
-				username = user
+		upper := strings.ToUpper(stripped)
+		switch upper {
+		case "USER INFORMATION":
+			structured = true
+			userInformation = true
+			userTable = false
+			continue
+		case "GROUP INFORMATION", "PRIVILEGES INFORMATION", "USER CLAIMS INFORMATION":
+			userInformation = false
+			userTable = false
+		}
+		if strings.HasPrefix(upper, "USER NAME:") {
+			structured = true
+			setUser(stripped[len("USER NAME:"):])
+		}
+		if userInformation && !userTable {
+			fields := strings.Fields(stripped)
+			if len(fields) == 3 && strings.EqualFold(fields[0], "user") && strings.EqualFold(fields[1], "name") && strings.EqualFold(fields[2], "sid") {
+				userTable = true
+				continue
+			}
+		}
+		if userTable && username == "" {
+			fields := strings.Fields(stripped)
+			if len(fields) >= 2 && strings.HasPrefix(strings.ToUpper(fields[len(fields)-1]), "S-1-") {
+				setUser(strings.Join(fields[:len(fields)-1], " "))
+				userTable = false
+				continue
 			}
 		}
 		if strings.Contains(stripped, "S-1-5-32-544") {
@@ -126,12 +159,15 @@ func parseWhoami(text string) (username, domain string, isAdmin bool) {
 			isAdmin = true
 		}
 	}
-	if username == "" && strings.TrimSpace(text) != "" && !strings.Contains(text, "USER NAME") {
-		first := strings.TrimSpace(strings.Split(strings.TrimSpace(text), "\n")[0])
-		if strings.Contains(first, `\`) {
-			domain, username, _ = strings.Cut(first, `\`)
-		} else {
-			username = first
+	if username == "" && !structured {
+		var lines []string
+		for _, line := range strings.Split(text, "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) == 1 {
+			setUser(lines[0])
 		}
 	}
 	return username, domain, isAdmin
@@ -244,8 +280,21 @@ func (s *Service) discovery(ctx context.Context, _ *mcp.CallToolRequest, input d
 	}), nil, nil
 }
 
+func pingReachable(output string) bool {
+	lower := strings.ToLower(strings.TrimSpace(output))
+	if strings.HasPrefix(lower, "(error:") {
+		return false
+	}
+	for _, failure := range []string{"unreachable", "timed out", "error", "could not find host", "general failure"} {
+		if strings.Contains(lower, failure) {
+			return false
+		}
+	}
+	return strings.Contains(lower, "ttl=") || strings.Contains(lower, "reply from")
+}
+
 func summarizeLateralCheck(checks map[string]string, targetIP string) map[string]any {
-	ping := strings.ToLower(checks["Ping"])
+	ping := checks["Ping"]
 	smb := checks["SMB Share Enum"]
 	admin := strings.ToLower(checks["Admin Share C$"])
 	adminValid := admin != "" && !strings.HasPrefix(admin, "(error:") && admin != "(no output)"
@@ -267,11 +316,18 @@ func summarizeLateralCheck(checks map[string]string, targetIP string) map[string
 	}
 	return map[string]any{
 		"target_ip":              targetIP,
-		"reachable":              strings.Contains(ping, "ttl=") || strings.Contains(ping, "reply from"),
+		"reachable":              pingReachable(ping),
 		"smb_shares_visible":     !strings.HasPrefix(strings.ToLower(smb), "(error:") && (strings.Contains(strings.ToLower(smb), "share name") || strings.Contains(smb, `\\`)),
 		"admin_share_accessible": adminValid && !strings.Contains(admin, "access is denied") && !strings.Contains(admin, "cannot find"),
 		"open_ports":             openPorts, "lateral_options": lateralOptions,
 	}
+}
+
+func windowsUNCHost(targetIP string) string {
+	if strings.Contains(targetIP, ":") {
+		return strings.ReplaceAll(targetIP, ":", "-") + ".ipv6-literal.net"
+	}
+	return targetIP
 }
 
 func (s *Service) lateralCheck(ctx context.Context, _ *mcp.CallToolRequest, input lateralCheckInput) (*mcp.CallToolResult, any, error) {
@@ -282,11 +338,12 @@ func (s *Service) lateralCheck(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	if net.ParseIP(targetIP) == nil {
 		return errorResult(fmt.Errorf("Invalid target IP: %q. Must be a valid IPv4/IPv6 address.", input.TargetIP)), nil, nil
 	}
+	uncHost := windowsUNCHost(targetIP)
 	tests := []discoveryCommand{
 		{label: "Ping", exe: "ping", args: []string{"-n", "2", targetIP}},
-		{label: "SMB Share Enum", exe: "net", args: []string{"view", `\\` + targetIP}},
-		{label: "Admin Share C$", exe: "cmd.exe", args: []string{"/c", `dir \\` + targetIP + `\C$`}},
-		{label: "IPC$ Connection", exe: "net", args: []string{"use", `\\` + targetIP + `\IPC$`}},
+		{label: "SMB Share Enum", exe: "net", args: []string{"view", `\\` + uncHost}},
+		{label: "Admin Share C$", exe: "cmd.exe", args: []string{"/c", `dir \\` + uncHost + `\C$`}},
+		{label: "IPC$ Connection", exe: "net", args: []string{"use", `\\` + uncHost + `\IPC$`}},
 		{label: "Port 3389 (RDP)", exe: "powershell.exe", args: []string{"-Command", "(Test-NetConnection -ComputerName " + targetIP + " -Port 3389 -WarningAction SilentlyContinue).TcpTestSucceeded"}},
 		{label: "Port 445 (SMB)", exe: "powershell.exe", args: []string{"-Command", "(Test-NetConnection -ComputerName " + targetIP + " -Port 445 -WarningAction SilentlyContinue).TcpTestSucceeded"}},
 		{label: "Port 5985 (WinRM)", exe: "powershell.exe", args: []string{"-Command", "(Test-NetConnection -ComputerName " + targetIP + " -Port 5985 -WarningAction SilentlyContinue).TcpTestSucceeded"}},
@@ -302,7 +359,7 @@ func (s *Service) lateralCheck(ctx context.Context, _ *mcp.CallToolRequest, inpu
 			checks[test.label] = strings.TrimSpace(output)
 		}
 	}
-	_, cleanupErr := s.executeOnSession(ctx, input.SessionID, "net", []string{"use", `\\` + targetIP + `\IPC$`, "/delete"})
+	_, cleanupErr := s.executeOnSession(ctx, input.SessionID, "net", []string{"use", `\\` + uncHost + `\IPC$`, "/delete"})
 	result := map[string]any{
 		"source_session": input.SessionID, "target_ip": targetIP,
 		"summary": summarizeLateralCheck(checks, targetIP), "checks": checks,
@@ -358,6 +415,34 @@ func writeEvidenceArtifact(evidenceDir, name string, data []byte, s *Service) (s
 func evidenceDownloadName(remotePath string) string {
 	name := strings.NewReplacer(`\`, "_", "/", "_").Replace(remotePath)
 	return strings.ReplaceAll(name, ":", "")
+}
+
+func applyEvidenceSessionFallback(summary *discoverySummary, sessionInfo *sessionOutput) {
+	if summary.Hostname != "" || sessionInfo == nil || sessionInfo.Hostname == "" {
+		return
+	}
+	summary.Hostname = sessionInfo.Hostname
+	if summary.Username == "" {
+		summary.Username = sessionInfo.Username
+	}
+	if summary.Domain == "" {
+		if domain, _, ok := strings.Cut(summary.Username, `\`); ok {
+			summary.Domain = domain
+		}
+	}
+	summary.AccessLevel = inferAccessLevel(sessionInfo.Username)
+	summary.IsAdmin = summary.AccessLevel == "admin" || summary.AccessLevel == "system"
+	if len(summary.IPAddresses) == 0 {
+		if ip := remoteIP(sessionInfo.RemoteAddress); ip != "" {
+			summary.IPAddresses = []string{ip}
+		}
+	}
+	if summary.OSName == "" && sessionInfo.OS != "" {
+		summary.OSName = sessionInfo.OS
+		if sessionInfo.Arch != "" {
+			summary.OSName += "/" + sessionInfo.Arch
+		}
+	}
 }
 
 func (s *Service) collectEvidence(ctx context.Context, _ *mcp.CallToolRequest, input collectEvidenceInput) (*mcp.CallToolResult, any, error) {
@@ -421,6 +506,7 @@ func (s *Service) collectEvidence(ctx context.Context, _ *mcp.CallToolRequest, i
 
 	sections, _ := s.runDiscovery(ctx, input.SessionID)
 	summary := buildDiscoverySummary(sections)
+	applyEvidenceSessionFallback(&summary, sessionInfo)
 	discoveryData, marshalErr := json.MarshalIndent(map[string]any{"summary": summary, "sections": sections}, "", "  ")
 	if marshalErr != nil {
 		failures = append(failures, evidenceFailure{Step: "discovery", Error: marshalErr.Error()})
@@ -462,24 +548,6 @@ func (s *Service) collectEvidence(ctx context.Context, _ *mcp.CallToolRequest, i
 				stateActions["error"] = findingErr.Error()
 			} else {
 				stateActions["evidence_finding_id"] = findingID
-			}
-		}
-	} else if sessionInfo != nil && sessionInfo.Hostname != "" {
-		if s.state == nil {
-			stateActions["error"] = errStateNotConfigured.Error()
-		} else {
-			osName := sessionInfo.OS
-			if osName != "" {
-				osName += "/" + sessionInfo.Arch
-			}
-			update, stateErr := s.state.UpsertTarget(ctx, state.Target{
-				Hostname: sessionInfo.Hostname, IP: remoteIP(sessionInfo.RemoteAddress), OS: osName,
-				AccessLevel: inferAccessLevel(sessionInfo.Username), Notes: "Auto-registered during evidence collection",
-			})
-			if stateErr != nil {
-				stateActions["error"] = stateErr.Error()
-			} else {
-				stateActions["target"] = map[string]any{"action": update.Action, "target_id": update.TargetID, "hostname": update.Hostname}
 			}
 		}
 	}
