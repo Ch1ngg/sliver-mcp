@@ -99,6 +99,22 @@ func TestSessionAutoRegisterFalseDoesNotLinkTarget(t *testing.T) {
 	}
 }
 
+func TestSessionInfoUsesNameFallbackStateLinkage(t *testing.T) {
+	store := openSessionState(t)
+	rpc := &sessionRPC{inventoryRPC: &inventoryRPC{}, inventory: &clientpb.Sessions{Sessions: []*clientpb.Session{{ID: "named-session", Name: "NAMED-TARGET"}}}}
+	client := connectInventoryClient(t, &inventoryBackend{rpc: rpc}, store)
+	listed := decodeInventoryResult(t, callInventoryTool(t, client, "sliver_sessions", nil))
+	registration := listed["state_db"].(map[string]any)["registered"].([]any)[0].(map[string]any)
+	if registration["action"] != "added" || registration["hostname"] != "NAMED-TARGET" {
+		t.Fatalf("name fallback registration = %#v", registration)
+	}
+	info := decodeInventoryResult(t, callInventoryTool(t, client, "sliver_session_info", map[string]any{"session_id": "named-session"}))
+	link := info["session"].(map[string]any)["state_db"]
+	if link == nil || link.(map[string]any)["target_id"] != registration["target_id"] {
+		t.Fatalf("name fallback state linkage = %#v; registration = %#v", link, registration)
+	}
+}
+
 func TestSessionInfoUnknownSession(t *testing.T) {
 	rpc := &sessionRPC{inventoryRPC: &inventoryRPC{}, inventory: &clientpb.Sessions{}}
 	client := connectInventoryClient(t, &inventoryBackend{rpc: rpc}, nil)
@@ -182,6 +198,34 @@ func TestSessionKillRPCFailureIsToolError(t *testing.T) {
 	result := callInventoryTool(t, client, "sliver_kill_session", map[string]any{"session_id": "dead"})
 	if !result.IsError || resultText(t, result) != "Failed to kill session dead: implant unavailable" {
 		t.Fatalf("kill error = %#v / %q", result, resultText(t, result))
+	}
+}
+
+func TestSessionRequiredInputsFailBeforeRPC(t *testing.T) {
+	tests := []struct {
+		name, tool, wantError string
+		arguments             map[string]any
+	}{
+		{"session info ID", "sliver_session_info", "session_id is required", map[string]any{"session_id": ""}},
+		{"kill session ID", "sliver_kill_session", "session_id is required", map[string]any{"session_id": " "}},
+		{"kill beacon ID", "sliver_kill_beacon", "beacon_id is required", map[string]any{"beacon_id": ""}},
+		{"rename session ID", "sliver_rename_session", "session_id is required", map[string]any{"session_id": "", "new_name": "new"}},
+		{"rename session name", "sliver_rename_session", "new_name is required", map[string]any{"session_id": "id", "new_name": " "}},
+		{"rename beacon ID", "sliver_rename_beacon", "beacon_id is required", map[string]any{"beacon_id": "", "new_name": "new"}},
+		{"rename beacon name", "sliver_rename_beacon", "new_name is required", map[string]any{"beacon_id": "id", "new_name": ""}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			backend := &inventoryBackend{rpc: &sessionRPC{inventoryRPC: &inventoryRPC{}, inventory: &clientpb.Sessions{}, beacons: &clientpb.Beacons{}}}
+			client := connectInventoryClient(t, backend, nil)
+			result := callInventoryTool(t, client, test.tool, test.arguments)
+			if !result.IsError || resultText(t, result) != test.wantError {
+				t.Fatalf("validation result = %#v / %q, want %q", result, resultText(t, result), test.wantError)
+			}
+			if backend.doCalls != 0 {
+				t.Fatalf("validation made %d backend calls, want zero", backend.doCalls)
+			}
+		})
 	}
 }
 

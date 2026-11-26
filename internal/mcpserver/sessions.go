@@ -156,6 +156,20 @@ func remoteIP(address string) string {
 	return strings.Trim(host, "[]")
 }
 
+func effectiveHostname(session *clientpb.Session) string {
+	if session.Hostname != "" {
+		return session.Hostname
+	}
+	return session.Name
+}
+
+func validateRequired(value, name string) error {
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%s is required", name)
+	}
+	return nil
+}
+
 func (s *Service) getSessions(ctx context.Context) (*clientpb.Sessions, error) {
 	var sessions *clientpb.Sessions
 	err := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
@@ -173,10 +187,7 @@ func (s *Service) registerSessionTarget(ctx context.Context, session *clientpb.S
 		registration.Message = "state database is not configured"
 		return registration
 	}
-	hostname := session.Hostname
-	if hostname == "" {
-		hostname = session.Name
-	}
+	hostname := effectiveHostname(session)
 	osName := ""
 	if session.OS != "" {
 		osName = session.OS + "/" + session.Arch
@@ -233,6 +244,9 @@ func (s *Service) sessions(ctx context.Context, _ *mcp.CallToolRequest, input se
 }
 
 func (s *Service) sessionInfo(ctx context.Context, _ *mcp.CallToolRequest, input sessionIDInput) (*mcp.CallToolResult, any, error) {
+	if err := validateRequired(input.SessionID, "session_id"); err != nil {
+		return errorResult(err), nil, nil
+	}
 	inventory, err := s.getSessions(ctx)
 	if err != nil {
 		return errorResult(err), nil, nil
@@ -254,7 +268,7 @@ func (s *Service) sessionInfo(ctx context.Context, _ *mcp.CallToolRequest, input
 		sessionOutput: sessionObject(match), AccessLevel: inferAccessLevel(match.Username), IP: remoteIP(match.RemoteAddress),
 	}
 	if s.state != nil {
-		target, err := s.state.LookupTargetByHostname(ctx, match.Hostname)
+		target, err := s.state.LookupTargetByHostname(ctx, effectiveHostname(match))
 		if err != nil {
 			return errorResult(err), nil, nil
 		}
@@ -297,6 +311,9 @@ func (s *Service) killImplant(ctx context.Context, sessionID, beaconID string) e
 }
 
 func (s *Service) killSession(ctx context.Context, _ *mcp.CallToolRequest, input sessionIDInput) (*mcp.CallToolResult, any, error) {
+	if err := validateRequired(input.SessionID, "session_id"); err != nil {
+		return errorResult(err), nil, nil
+	}
 	if err := s.killImplant(ctx, input.SessionID, ""); err != nil {
 		return textResult(fmt.Sprintf("Failed to kill session %s: %v", input.SessionID, err), true), nil, nil
 	}
@@ -304,6 +321,9 @@ func (s *Service) killSession(ctx context.Context, _ *mcp.CallToolRequest, input
 }
 
 func (s *Service) killBeacon(ctx context.Context, _ *mcp.CallToolRequest, input beaconIDInput) (*mcp.CallToolResult, any, error) {
+	if err := validateRequired(input.BeaconID, "beacon_id"); err != nil {
+		return errorResult(err), nil, nil
+	}
 	if err := s.killImplant(ctx, "", input.BeaconID); err != nil {
 		return textResult(fmt.Sprintf("Failed to kill beacon %s: %v", input.BeaconID, err), true), nil, nil
 	}
@@ -311,6 +331,12 @@ func (s *Service) killBeacon(ctx context.Context, _ *mcp.CallToolRequest, input 
 }
 
 func (s *Service) renameSession(ctx context.Context, _ *mcp.CallToolRequest, input renameSessionInput) (*mcp.CallToolResult, any, error) {
+	if err := validateRequired(input.SessionID, "session_id"); err != nil {
+		return errorResult(err), nil, nil
+	}
+	if err := validateRequired(input.NewName, "new_name"); err != nil {
+		return errorResult(err), nil, nil
+	}
 	err := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
 		_, err := rpc.Rename(ctx, &clientpb.RenameReq{SessionID: input.SessionID, Name: input.NewName})
 		return err
@@ -322,6 +348,12 @@ func (s *Service) renameSession(ctx context.Context, _ *mcp.CallToolRequest, inp
 }
 
 func (s *Service) renameBeacon(ctx context.Context, _ *mcp.CallToolRequest, input renameBeaconInput) (*mcp.CallToolResult, any, error) {
+	if err := validateRequired(input.BeaconID, "beacon_id"); err != nil {
+		return errorResult(err), nil, nil
+	}
+	if err := validateRequired(input.NewName, "new_name"); err != nil {
+		return errorResult(err), nil, nil
+	}
 	err := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
 		_, err := rpc.Rename(ctx, &clientpb.RenameReq{BeaconID: input.BeaconID, Name: input.NewName})
 		return err

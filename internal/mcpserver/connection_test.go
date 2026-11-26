@@ -72,9 +72,11 @@ type inventoryBackend struct {
 	doErr         error
 	reconnectErr  error
 	reconnectCall int
+	doCalls       int
 }
 
 func (b *inventoryBackend) Do(ctx context.Context, fn func(context.Context, rpcpb.SliverRPCClient) error) error {
+	b.doCalls++
 	if b.doErr != nil {
 		return b.doErr
 	}
