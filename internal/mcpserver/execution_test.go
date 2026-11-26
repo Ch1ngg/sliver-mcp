@@ -374,6 +374,20 @@ func TestGenerateValidatesAndPreservesC2Schemes(t *testing.T) {
 	}
 }
 
+func TestGenerateRejectsEmptyC2HostnameWithoutRPC(t *testing.T) {
+	for _, raw := range []string{"https://:443", "https://user@:443"} {
+		t.Run(raw, func(t *testing.T) {
+			rpc := &executionRPC{}
+			backend := &inventoryBackend{rpc: rpc}
+			client := connectInventoryClient(t, backend, nil)
+			result := callInventoryTool(t, client, "sliver_generate", map[string]any{"c2_url": raw})
+			if !result.IsError || !strings.Contains(resultText(t, result), "hostname") || backend.doCalls != 0 {
+				t.Fatalf("empty hostname %q result/calls = %q / %d", raw, resultText(t, result), backend.doCalls)
+			}
+		})
+	}
+}
+
 func TestMigrateRejectsZeroPIDAndUnsuccessfulResult(t *testing.T) {
 	newClient := func(rpc *executionRPC) (*mcpClientForExecution, *inventoryBackend) {
 		backend := &inventoryBackend{rpc: rpc}
@@ -432,6 +446,21 @@ func TestWriteArtifactRejectsDirectoryAndFinalSymlinkEscape(t *testing.T) {
 	data, err := os.ReadFile(target)
 	if err != nil || string(data) != "original" {
 		t.Fatalf("final symlink target changed: %q, %v", data, err)
+	}
+}
+
+func TestWriteArtifactRejectsNestedSymlinkBeforeCreatingDirectories(t *testing.T) {
+	workDir := t.TempDir()
+	outside := t.TempDir()
+	service := &Service{workDir: workDir}
+	if err := os.Symlink(outside, filepath.Join(workDir, "escape")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := service.writeArtifact("escape/newdir/payload.bin", "implant.bin", []byte("bad")); err == nil {
+		t.Fatal("nested directory symlink escape was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "newdir")); !os.IsNotExist(err) {
+		t.Fatalf("nested output directory was created outside WorkDir: %v", err)
 	}
 }
 

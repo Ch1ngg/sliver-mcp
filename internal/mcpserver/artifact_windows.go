@@ -11,21 +11,52 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// secureWriteArtifact validates resolved directories and rejects reparse-point
-// symlinks. Windows does not provide Unix openat; final creation requests
-// FILE_FLAG_OPEN_REPARSE_POINT so a final symlink is never followed.
+// secureWindowsDirectory walks one component at a time. An existing reparse
+// point is rejected before descending; a missing directory is created only
+// after its already-walked parent has passed the same checks.
+func secureWindowsDirectory(workDir, rel string) error {
+	current := workDir
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, part := range parts {
+		if i == len(parts)-1 {
+			return nil
+		}
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("invalid output path component")
+		}
+		current = filepath.Join(current, part)
+		pathPointer, err := windows.UTF16PtrFromString(current)
+		if err != nil {
+			return fmt.Errorf("encode output directory: %w", err)
+		}
+		attributes, err := windows.GetFileAttributes(pathPointer)
+		if os.IsNotExist(err) {
+			if err := os.Mkdir(current, 0o700); err != nil {
+				return fmt.Errorf("create output directory: %w", err)
+			}
+			attributes, err = windows.GetFileAttributes(pathPointer)
+		}
+		if err != nil {
+			return fmt.Errorf("inspect output directory: %w", err)
+		}
+		if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			return fmt.Errorf("output directory must not be a reparse point or symlink")
+		}
+		if attributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+			return fmt.Errorf("output path component is not a directory")
+		}
+	}
+	return nil
+}
+
+// secureWriteArtifact rejects reparse points while walking and creating each
+// parent. Windows lacks openat, so path replacement by a concurrently acting
+// local attacker remains a TOCTOU limitation; no directory is created before
+// its parent has been validated. Final creation never follows a reparse point.
 func secureWriteArtifact(workDir, rel string, data []byte) (string, error) {
 	path := filepath.Join(workDir, rel)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", fmt.Errorf("create output directory: %w", err)
-	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err != nil {
-		return "", fmt.Errorf("resolve real output directory: %w", err)
-	}
-	relParent, err := filepath.Rel(workDir, parent)
-	if err != nil || relParent == ".." || strings.HasPrefix(relParent, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("real output directory escapes the server work directory")
+	if err := secureWindowsDirectory(workDir, rel); err != nil {
+		return "", err
 	}
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return "", fmt.Errorf("output file must not be a symlink")

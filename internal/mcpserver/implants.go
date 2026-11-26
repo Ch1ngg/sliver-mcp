@@ -104,8 +104,8 @@ func normalizeC2URL(raw string) (string, error) {
 	if !supported[strings.ToLower(parsed.Scheme)] {
 		return "", fmt.Errorf("invalid c2_url: unsupported scheme %q", parsed.Scheme)
 	}
-	if parsed.Host == "" {
-		return "", fmt.Errorf("invalid c2_url: host is required")
+	if parsed.Hostname() == "" {
+		return "", fmt.Errorf("invalid c2_url: hostname is required")
 	}
 	return candidate, nil
 }
