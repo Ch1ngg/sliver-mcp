@@ -55,3 +55,31 @@ func TestEmbeddedConfigLoaded(t *testing.T) {
 		t.Fatal("test unexpectedly inherited OPSEC mode")
 	}
 }
+
+func TestAllReferenceEDRSignatureGroups(t *testing.T) {
+	groups := Signatures()
+	wantProducts := []string{
+		"CrowdStrike Falcon", "SentinelOne", "Carbon Black", "Microsoft Defender ATP",
+		"Windows Defender", "Cortex XDR", "Elastic EDR", "Cylance", "ESET", "Sophos",
+		"Kaspersky", "Symantec / Broadcom", "Trend Micro", "FireEye / Trellix", "Wazuh",
+		"Velociraptor", "Sysmon",
+	}
+	// The reference JSON has 17 keys: its 16 named families plus a separate
+	// Windows Defender group overlapping Microsoft Defender ATP.
+	if len(groups) != len(wantProducts) {
+		t.Fatalf("EDR groups = %d, want %d", len(groups), len(wantProducts))
+	}
+	for _, product := range wantProducts {
+		signatures := groups[product]
+		if len(signatures) == 0 {
+			t.Errorf("%s has no signatures", product)
+			continue
+		}
+		for _, signature := range signatures {
+			result := Evaluate("sliver_get_system", []string{strings.ToUpper(signature)}, "warn")
+			if !strings.Contains(result.Warning, product) || !strings.Contains(result.Warning, signature) {
+				t.Errorf("%s signature %q did not match case-insensitively: %q", product, signature, result.Warning)
+			}
+		}
+	}
+}

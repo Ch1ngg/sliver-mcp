@@ -165,6 +165,32 @@ func (s *Service) opsecPreflight(ctx context.Context, sessionID, tool string) (s
 	return decision.Warning, nil
 }
 
+func (s *Service) executeOnSession(ctx context.Context, sessionID, exe string, args []string) (string, error) {
+	var result *sliverpb.Execute
+	rpcErr := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
+		var err error
+		result, err = rpc.Execute(ctx, &sliverpb.ExecuteReq{Path: exe, Args: args, Output: true, Request: sessionRequest(sessionID)})
+		return err
+	})
+	if rpcErr != nil {
+		return "", rpcErr
+	}
+	if result == nil {
+		return "", fmt.Errorf("execute returned no response")
+	}
+	if err := embeddedResponseError(result.Response, nil); err != nil {
+		return "", err
+	}
+	var parts []string
+	if len(result.Stdout) > 0 {
+		parts = append(parts, string(result.Stdout))
+	}
+	if len(result.Stderr) > 0 {
+		parts = append(parts, string(result.Stderr))
+	}
+	return strings.Join(parts, "\n"), nil
+}
+
 func (s *Service) execute(ctx context.Context, _ *mcp.CallToolRequest, input executeInput) (*mcp.CallToolResult, any, error) {
 	if err := validateRequired(input.SessionID, "session_id"); err != nil {
 		return errorResult(err), nil, nil

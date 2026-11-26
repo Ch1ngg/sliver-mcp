@@ -69,31 +69,44 @@ func HighRisk(tool string) bool {
 	return false
 }
 
+// Detect returns matching embedded signatures grouped by product. Process names
+// are matched exactly and case-insensitively; an empty map means no matches.
+func Detect(processNames []string) map[string][]string {
+	matches := make(map[string][]string)
+	cfg, err := load()
+	if err != nil {
+		return matches
+	}
+	running := make(map[string]struct{}, len(processNames))
+	for _, name := range processNames {
+		running[strings.ToLower(name)] = struct{}{}
+	}
+	for product, signatures := range cfg.Signatures {
+		for _, signature := range signatures {
+			if _, ok := running[strings.ToLower(signature)]; ok {
+				matches[product] = append(matches[product], signature)
+			}
+		}
+	}
+	return matches
+}
+
 // Evaluate matches complete process names case-insensitively and applies the
 // requested mode. Silent mode performs no matching and emits no text.
 func Evaluate(tool string, processNames []string, mode string) Result {
 	if strings.EqualFold(mode, "silent") || !HighRisk(tool) {
 		return Result{}
 	}
-	cfg, err := load()
-	if err != nil {
-		return Result{}
-	}
-	running := make(map[string]struct{}, len(processNames))
-	for _, name := range processNames {
-		running[strings.ToLower(name)] = struct{}{}
-	}
-	products := make([]string, 0, len(cfg.Signatures))
-	for product := range cfg.Signatures {
+	matches := Detect(processNames)
+	products := make([]string, 0, len(matches))
+	for product := range matches {
 		products = append(products, product)
 	}
 	sort.Strings(products)
 	var detected []string
 	for _, product := range products {
-		for _, signature := range cfg.Signatures[product] {
-			if _, ok := running[strings.ToLower(signature)]; ok {
-				detected = append(detected, fmt.Sprintf("%s (%s)", product, signature))
-			}
+		for _, signature := range matches[product] {
+			detected = append(detected, fmt.Sprintf("%s (%s)", product, signature))
 		}
 	}
 	if len(detected) == 0 {

@@ -7,3 +7,8 @@ import _ "embed"
 //
 //go:embed edr_processes.json
 var EDRProcesses []byte
+
+// CleanupManifest is the immutable allowlist of remote artifacts to remove.
+//
+//go:embed cleanup_manifest.json
+var CleanupManifest []byte

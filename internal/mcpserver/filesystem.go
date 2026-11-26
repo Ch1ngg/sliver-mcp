@@ -183,34 +183,42 @@ func (s *Service) upload(ctx context.Context, _ *mcp.CallToolRequest, input uplo
 	return textResult(fmt.Sprintf("Uploaded %d bytes to %s on session %s.", len(data), input.RemotePath, input.SessionID), false), nil, nil
 }
 
-func (s *Service) download(ctx context.Context, _ *mcp.CallToolRequest, input downloadInput) (*mcp.CallToolResult, any, error) {
-	if err := validateSessionRemotePath(input.SessionID, input.RemotePath); err != nil {
-		return errorResult(err), nil, nil
+func (s *Service) downloadData(ctx context.Context, sessionID, remotePath string) ([]byte, error) {
+	if err := validateSessionRemotePath(sessionID, remotePath); err != nil {
+		return nil, err
 	}
 	var result *sliverpb.Download
 	rpcErr := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
 		var err error
-		result, err = rpc.Download(ctx, &sliverpb.DownloadReq{Path: input.RemotePath, Request: sessionRequest(input.SessionID)})
+		result, err = rpc.Download(ctx, &sliverpb.DownloadReq{Path: remotePath, Request: sessionRequest(sessionID)})
 		return err
 	})
 	if rpcErr != nil {
-		return errorResult(rpcErr), nil, nil
+		return nil, rpcErr
 	}
 	if result == nil {
-		return errorResult(fmt.Errorf("download returned no response")), nil, nil
+		return nil, fmt.Errorf("download returned no response")
 	}
 	if err := embeddedResponseError(result.Response, nil); err != nil {
-		return errorResult(err), nil, nil
+		return nil, err
 	}
 	data := result.Data
 	if result.Encoder == "gzip" {
 		decoded, err := (encoders.Gzip{}).Decode(data)
 		if err != nil {
-			return errorResult(fmt.Errorf("decode gzip download: %w", err)), nil, nil
+			return nil, fmt.Errorf("decode gzip download: %w", err)
 		}
 		data = decoded
 	} else if result.Encoder != "" {
-		return errorResult(fmt.Errorf("unsupported download encoder %q", result.Encoder)), nil, nil
+		return nil, fmt.Errorf("unsupported download encoder %q", result.Encoder)
+	}
+	return data, nil
+}
+
+func (s *Service) download(ctx context.Context, _ *mcp.CallToolRequest, input downloadInput) (*mcp.CallToolResult, any, error) {
+	data, err := s.downloadData(ctx, input.SessionID, input.RemotePath)
+	if err != nil {
+		return errorResult(err), nil, nil
 	}
 	if len(data) == 0 {
 		return textResult(fmt.Sprintf("Downloaded empty file from %s.", input.RemotePath), false), nil, nil

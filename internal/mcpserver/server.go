@@ -72,6 +72,8 @@ func New(options Options) *Service {
 	service.registerServiceTools()
 	service.registerWebsiteTools()
 	service.registerStateTools()
+	service.registerDiscoveryTools()
+	service.registerCleanupTools()
 	return service
 }
 

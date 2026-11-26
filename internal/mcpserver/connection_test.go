@@ -166,6 +166,8 @@ func TestConnectionRegistersCoreTools(t *testing.T) {
 		"sliver_state_add_cred", "sliver_state_creds", "sliver_state_add_finding",
 		"sliver_state_findings", "sliver_state_log_access", "sliver_state_summary",
 		"sliver_state_export", "sliver_state_add_pivot",
+		"sliver_discovery", "sliver_lateral_check", "sliver_collect_evidence", "sliver_opsec_check",
+		"sliver_cleanup_target", "sliver_full_cleanup",
 	}
 	if len(names) != len(want) {
 		t.Fatalf("registered tools = %v, want exactly %d core tools", names, len(want))
