@@ -83,7 +83,19 @@ func upsertTarget(ctx context.Context, db queryer, target Target, preserveMetada
 // AddTarget inserts or updates a target using public tool semantics: empty IP,
 // OS, and domain values deliberately overwrite existing metadata.
 func (s *Store) AddTarget(ctx context.Context, target Target) (TargetUpdate, error) {
-	return upsertTarget(ctx, s.db, target, false)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return TargetUpdate{}, fmt.Errorf("begin target transaction: %w", err)
+	}
+	defer tx.Rollback()
+	update, err := upsertTarget(ctx, tx, target, false)
+	if err != nil {
+		return TargetUpdate{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return TargetUpdate{}, fmt.Errorf("commit target transaction: %w", err)
+	}
+	return update, nil
 }
 
 // UpsertTarget inserts or updates a target using automatic-discovery
