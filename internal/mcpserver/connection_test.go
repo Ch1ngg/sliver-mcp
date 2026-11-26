@@ -135,7 +135,7 @@ func decodeInventoryResult(t *testing.T, result *mcp.CallToolResult) map[string]
 	return value
 }
 
-func TestConnectionRegistersCoreTools(t *testing.T) {
+func TestConnectionRegistersExact82Tools(t *testing.T) {
 	backend := &inventoryBackend{rpc: &inventoryRPC{}}
 	client := connectInventoryClient(t, backend, nil)
 	tools, err := client.ListTools(context.Background(), nil)
@@ -146,30 +146,7 @@ func TestConnectionRegistersCoreTools(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 	}
-	want := []string{
-		"sliver_status", "sliver_reconnect", "sliver_jobs",
-		"sliver_start_https_listener", "sliver_start_http_listener", "sliver_start_dns_listener",
-		"sliver_stop_job", "sliver_operators", "sliver_sessions", "sliver_session_info",
-		"sliver_beacons", "sliver_kill_session", "sliver_kill_beacon",
-		"sliver_rename_session", "sliver_rename_beacon",
-		"sliver_generate", "sliver_regenerate_implant", "sliver_implant_builds",
-		"sliver_encrypt_shellcode", "sliver_build_loaders", "sliver_evasion_pipeline", "sliver_preflight_defender",
-		"sliver_execute", "sliver_execute_assembly", "sliver_execute_shellcode", "sliver_sideload",
-		"sliver_get_system", "sliver_make_token", "sliver_run_as", "sliver_impersonate",
-		"sliver_revert_to_self", "sliver_migrate", "sliver_terminate_process", "sliver_process_dump",
-		"sliver_ls", "sliver_cd", "sliver_pwd", "sliver_upload", "sliver_download",
-		"sliver_rm", "sliver_mkdir", "sliver_screenshot", "sliver_ps", "sliver_netstat", "sliver_ifconfig",
-		"sliver_registry_read", "sliver_registry_write", "sliver_registry_create_key",
-		"sliver_start_service", "sliver_stop_service", "sliver_remove_service",
-		"sliver_get_env", "sliver_set_env", "sliver_website_add", "sliver_websites",
-		"sliver_socks_start", "sliver_socks_stop", "sliver_portfwd_add", "sliver_portfwd_list", "sliver_portfwd_rm",
-		"sliver_state_add_target", "sliver_state_targets", "sliver_state_auto_discover",
-		"sliver_state_add_cred", "sliver_state_creds", "sliver_state_add_finding",
-		"sliver_state_findings", "sliver_state_log_access", "sliver_state_summary",
-		"sliver_state_export", "sliver_state_add_pivot",
-		"sliver_discovery", "sliver_lateral_check", "sliver_collect_evidence", "sliver_opsec_check",
-		"sliver_cleanup_target", "sliver_full_cleanup",
-	}
+	want := expected82ToolNames()
 	if len(names) != len(want) {
 		t.Fatalf("registered tools = %v, want exactly %d core tools", names, len(want))
 	}
@@ -182,9 +159,20 @@ func TestConnectionRegistersCoreTools(t *testing.T) {
 			t.Errorf("missing tool %s in %v", name, names)
 		}
 	}
+	seen := make(map[string]bool, len(names))
 	for _, name := range names {
-		if name == "sliver_help" {
-			t.Fatal("sliver_help must not be registered before Task 10")
+		if seen[name] {
+			t.Errorf("duplicate tool registration: %s", name)
+		}
+		seen[name] = true
+	}
+	for _, extension := range []string{
+		"sliver_attack_coverage", "sliver_multi_exec", "sliver_session_select", "sliver_pivot_chain",
+		"sliver_generate_report", "sliver_engagement_timeline", "sliver_playbook_ad_enum",
+		"sliver_playbook_network_sweep", "sliver_suggest_next",
+	} {
+		if seen[extension] {
+			t.Errorf("modular extension must not be registered: %s", extension)
 		}
 	}
 }

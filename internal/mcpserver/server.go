@@ -82,6 +82,8 @@ func New(options Options) *Service {
 	service.registerStateTools()
 	service.registerDiscoveryTools()
 	service.registerCleanupTools()
+	service.registerPlaybookTools()
+	service.registerCatalogTools()
 	return service
 }
 
