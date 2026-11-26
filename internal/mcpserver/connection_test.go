@@ -158,6 +158,9 @@ func TestConnectionRegistersTasksTwoAndThreeTools(t *testing.T) {
 		"sliver_revert_to_self", "sliver_migrate", "sliver_terminate_process", "sliver_process_dump",
 		"sliver_ls", "sliver_cd", "sliver_pwd", "sliver_upload", "sliver_download",
 		"sliver_rm", "sliver_mkdir", "sliver_screenshot", "sliver_ps", "sliver_netstat", "sliver_ifconfig",
+		"sliver_registry_read", "sliver_registry_write", "sliver_registry_create_key",
+		"sliver_start_service", "sliver_stop_service", "sliver_remove_service",
+		"sliver_get_env", "sliver_set_env", "sliver_website_add", "sliver_websites",
 	}
 	if len(names) != len(want) {
 		t.Fatalf("registered tools = %v, want exactly %d core tools", names, len(want))
