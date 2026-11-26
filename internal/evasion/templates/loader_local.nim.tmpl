@@ -1,0 +1,12 @@
+__COMMON__
+
+# The local loader defaults to payload.enc beside its working directory.
+# An explicit first argument can point to another raw encrypted payload file.
+let payloadPath = if paramCount() >= 1: paramStr(1) else: "payload.enc"
+let contents = readFile(payloadPath)
+if contents.len == 0:
+  quit("encrypted payload is empty", 1)
+var encrypted = newSeq[byte](contents.len)
+for i in 0 ..< contents.len:
+  encrypted[i] = byte(contents[i])
+executeDecrypted(encrypted)

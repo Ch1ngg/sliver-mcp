@@ -111,8 +111,16 @@ func normalizeC2URL(raw string) (string, error) {
 }
 
 func (s *Service) generate(ctx context.Context, _ *mcp.CallToolRequest, input generateInput) (*mcp.CallToolResult, any, error) {
-	if err := validateRequired(input.C2URL, "c2_url"); err != nil {
+	output, err := s.generateArtifact(ctx, input)
+	if err != nil {
 		return errorResult(err), nil, nil
+	}
+	return jsonResult(output), nil, nil
+}
+
+func (s *Service) generateArtifact(ctx context.Context, input generateInput) (generateOutput, error) {
+	if err := validateRequired(input.C2URL, "c2_url"); err != nil {
+		return generateOutput{}, err
 	}
 	if input.TargetOS == "" {
 		input.TargetOS = "windows"
@@ -130,11 +138,11 @@ func (s *Service) generate(ctx context.Context, _ *mcp.CallToolRequest, input ge
 	}
 	format, ok := formats[input.OutputFormat]
 	if !ok {
-		return errorResult(fmt.Errorf("invalid output_format %q", input.OutputFormat)), nil, nil
+		return generateOutput{}, fmt.Errorf("invalid output_format %q", input.OutputFormat)
 	}
 	c2URL, err := normalizeC2URL(input.C2URL)
 	if err != nil {
-		return errorResult(err), nil, nil
+		return generateOutput{}, err
 	}
 	req := &clientpb.GenerateReq{Name: input.Name, Config: &clientpb.ImplantConfig{
 		GOOS: input.TargetOS, GOARCH: input.Arch, ObfuscateSymbols: skipSymbols,
@@ -150,20 +158,20 @@ func (s *Service) generate(ctx context.Context, _ *mcp.CallToolRequest, input ge
 		return err
 	})
 	if err != nil {
-		return errorResult(fmt.Errorf("Failed to generate implant: %w", err)), nil, nil
+		return generateOutput{}, fmt.Errorf("Failed to generate implant: %w", err)
 	}
 	if generated == nil || generated.File == nil {
-		return errorResult(fmt.Errorf("generate returned no file")), nil, nil
+		return generateOutput{}, fmt.Errorf("generate returned no file")
 	}
 	path, err := s.writeArtifact(input.SavePath, "implant.bin", generated.File.Data)
 	if err != nil {
-		return errorResult(err), nil, nil
+		return generateOutput{}, err
 	}
 	name := generated.File.Name
 	if name == "" {
 		name = generated.ImplantName
 	}
-	return jsonResult(generateOutput{Status: "generated", Name: name, SavePath: path, SizeBytes: len(generated.File.Data), OS: input.TargetOS, Arch: input.Arch, Format: input.OutputFormat}), nil, nil
+	return generateOutput{Status: "generated", Name: name, SavePath: path, SizeBytes: len(generated.File.Data), OS: input.TargetOS, Arch: input.Arch, Format: input.OutputFormat}, nil
 }
 
 func (s *Service) regenerateImplant(ctx context.Context, _ *mcp.CallToolRequest, input regenerateInput) (*mcp.CallToolResult, any, error) {

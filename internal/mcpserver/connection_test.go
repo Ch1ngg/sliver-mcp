@@ -153,6 +153,7 @@ func TestConnectionRegistersCoreTools(t *testing.T) {
 		"sliver_beacons", "sliver_kill_session", "sliver_kill_beacon",
 		"sliver_rename_session", "sliver_rename_beacon",
 		"sliver_generate", "sliver_regenerate_implant", "sliver_implant_builds",
+		"sliver_encrypt_shellcode", "sliver_build_loaders", "sliver_evasion_pipeline", "sliver_preflight_defender",
 		"sliver_execute", "sliver_execute_assembly", "sliver_execute_shellcode", "sliver_sideload",
 		"sliver_get_system", "sliver_make_token", "sliver_run_as", "sliver_impersonate",
 		"sliver_revert_to_self", "sliver_migrate", "sliver_terminate_process", "sliver_process_dump",

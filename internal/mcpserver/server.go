@@ -6,6 +6,7 @@ import (
 	"io"
 	"sync"
 
+	"github.com/Ch1ngg/sliver-mcp/internal/evasion"
 	"github.com/Ch1ngg/sliver-mcp/internal/pivot"
 	"github.com/Ch1ngg/sliver-mcp/internal/state"
 	"github.com/bishopfox/sliver/protobuf/clientpb"
@@ -26,6 +27,7 @@ type Options struct {
 	State   *state.Store
 	WorkDir string
 	Version string
+	Evasion *evasion.Engine
 }
 
 // Service owns the MCP server and its shared resources.
@@ -36,6 +38,7 @@ type Service struct {
 	pivots  *pivot.Manager
 	state   *state.Store
 	workDir string
+	evasion *evasion.Engine
 
 	closeOnce sync.Once
 	closeErr  error
@@ -59,11 +62,16 @@ func New(options Options) *Service {
 		pivots:  pivot.NewManager(options.Backend),
 		state:   options.State,
 		workDir: options.WorkDir,
+		evasion: options.Evasion,
+	}
+	if service.evasion == nil {
+		service.evasion = evasion.DefaultEngine()
 	}
 	_ = service.addCloser(service.pivots)
 	service.registerConnectionTools()
 	service.registerSessionTools()
 	service.registerImplantTools()
+	service.registerEvasionTools()
 	service.registerExecutionTools()
 	service.registerFilesystemTools()
 	service.registerNetworkTools()
