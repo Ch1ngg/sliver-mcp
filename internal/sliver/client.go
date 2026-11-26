@@ -17,6 +17,7 @@ var (
 	readConfig          = assets.ReadConfig
 	mtlsConnect         = transport.MTLSConnect
 	closeGRPCConnection = transport.CloseGRPCConnection
+	afterDial           = func() {}
 )
 
 // Client owns one lazily connected Sliver RPC client shared by all MCP sessions.
@@ -63,19 +64,22 @@ func (c *Client) connectLocked() error {
 
 // Do lazily connects and holds a read lock for the entire RPC callback.
 func (c *Client) Do(ctx context.Context, fn func(context.Context, rpcpb.SliverRPCClient) error) error {
-	c.mu.RLock()
-	if c.rpc == nil {
+	for {
+		c.mu.RLock()
+		if c.rpc != nil {
+			defer c.mu.RUnlock()
+			return fn(ctx, c.rpc)
+		}
 		c.mu.RUnlock()
+
 		c.mu.Lock()
 		err := c.connectLocked()
 		c.mu.Unlock()
+		afterDial()
 		if err != nil {
 			return err
 		}
-		c.mu.RLock()
 	}
-	defer c.mu.RUnlock()
-	return fn(ctx, c.rpc)
 }
 
 // closeLocked clears the client before closing so failures remain retryable.

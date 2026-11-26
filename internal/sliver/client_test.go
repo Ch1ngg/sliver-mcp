@@ -105,6 +105,56 @@ func TestClientDoLazyDialSingleflight(t *testing.T) {
 	}
 }
 
+func TestClientDoRechecksRPCAfterLazyDial(t *testing.T) {
+	stubConfig(t)
+	originalConnect, originalClose, originalAfterDial := mtlsConnect, closeGRPCConnection, afterDial
+	var dials atomic.Int32
+	mtlsConnect = func(*assets.ClientConfig) (rpcpb.SliverRPCClient, *grpc.ClientConn, error) {
+		dials.Add(1)
+		return &fakeRPCClient{}, unusedGRPCConn(t), nil
+	}
+	closeGRPCConnection = func(*grpc.ClientConn) error { return nil }
+	dialed := make(chan struct{})
+	resume := make(chan struct{})
+	var pauseOnce sync.Once
+	afterDial = func() {
+		pauseOnce.Do(func() {
+			close(dialed)
+			<-resume
+		})
+	}
+	t.Cleanup(func() {
+		mtlsConnect, closeGRPCConnection, afterDial = originalConnect, originalClose, originalAfterDial
+	})
+
+	client := New("test.cfg")
+	callbackCalled := make(chan error, 1)
+	go func() {
+		callbackCalled <- client.Do(context.Background(), func(_ context.Context, rpc rpcpb.SliverRPCClient) error {
+			if rpc == nil {
+				return errors.New("callback received nil RPC client")
+			}
+			return nil
+		})
+	}()
+	<-dialed
+	// Close wins the lock gap after the first dial and clears c.rpc before Do
+	// reacquires its read lock. Do must dial again instead of using nil.
+	if err := client.Close(); err != nil {
+		t.Fatalf("Close during lazy dial: %v", err)
+	}
+	close(resume)
+	if err := <-callbackCalled; err != nil {
+		t.Fatalf("Do after close interleaving: %v", err)
+	}
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("dials = %d, want 2", got)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("final Close: %v", err)
+	}
+}
+
 func TestClientReconnectClosesOldConnectionExactlyOnce(t *testing.T) {
 	stubConfig(t)
 	originalConnect, originalClose := mtlsConnect, closeGRPCConnection
