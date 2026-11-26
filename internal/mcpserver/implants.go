@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -60,48 +61,53 @@ func (s *Service) writeArtifact(requestedPath, defaultName string, data []byte) 
 	if err != nil {
 		return "", fmt.Errorf("resolve work directory: %w", err)
 	}
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		return "", fmt.Errorf("create work directory: %w", err)
+	}
+	workDir, err = filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve real work directory: %w", err)
+	}
 	path := requestedPath
 	if path == "" {
 		path = defaultName
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(workDir, path)
+	var rel string
+	if filepath.IsAbs(path) {
+		path, err = filepath.Abs(path)
+		if err != nil {
+			return "", fmt.Errorf("resolve output path: %w", err)
+		}
+		rel, err = filepath.Rel(workDir, path)
+	} else {
+		rel = filepath.Clean(path)
 	}
-	path, err = filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("resolve output path: %w", err)
-	}
-	rel, err := filepath.Rel(workDir, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("output path must be under the server work directory")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", fmt.Errorf("create output directory: %w", err)
-	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return "", fmt.Errorf("create output file: %w", err)
-	}
-	if err := file.Chmod(0o600); err != nil {
-		_ = file.Close()
-		return "", fmt.Errorf("secure output file: %w", err)
-	}
-	_, writeErr := file.Write(data)
-	closeErr := file.Close()
-	if writeErr != nil {
-		return "", fmt.Errorf("write output file: %w", writeErr)
-	}
-	if closeErr != nil {
-		return "", fmt.Errorf("close output file: %w", closeErr)
-	}
-	return path, nil
+	return secureWriteArtifact(workDir, rel, data)
 }
 
-func normalizeC2URL(raw string) string {
-	if strings.HasPrefix(raw, "http") || strings.HasPrefix(raw, "dns") {
-		return raw
+func normalizeC2URL(raw string) (string, error) {
+	candidate := raw
+	if !strings.Contains(candidate, "://") {
+		candidate = "https://" + candidate
 	}
-	return "https://" + raw
+	parsed, err := url.Parse(candidate)
+	if err != nil {
+		return "", fmt.Errorf("invalid c2_url: %w", err)
+	}
+	supported := map[string]bool{
+		"http": true, "https": true, "dns": true, "mtls": true,
+		"wg": true, "namedpipe": true, "tcp": true,
+	}
+	if !supported[strings.ToLower(parsed.Scheme)] {
+		return "", fmt.Errorf("invalid c2_url: unsupported scheme %q", parsed.Scheme)
+	}
+	if parsed.Host == "" {
+		return "", fmt.Errorf("invalid c2_url: host is required")
+	}
+	return candidate, nil
 }
 
 func (s *Service) generate(ctx context.Context, _ *mcp.CallToolRequest, input generateInput) (*mcp.CallToolResult, any, error) {
@@ -124,15 +130,21 @@ func (s *Service) generate(ctx context.Context, _ *mcp.CallToolRequest, input ge
 	}
 	format, ok := formats[input.OutputFormat]
 	if !ok {
-		format = clientpb.OutputFormat_SHELLCODE
+		return errorResult(fmt.Errorf("invalid output_format %q", input.OutputFormat)), nil, nil
+	}
+	c2URL, err := normalizeC2URL(input.C2URL)
+	if err != nil {
+		return errorResult(err), nil, nil
 	}
 	req := &clientpb.GenerateReq{Name: input.Name, Config: &clientpb.ImplantConfig{
 		GOOS: input.TargetOS, GOARCH: input.Arch, ObfuscateSymbols: skipSymbols,
-		C2: []*clientpb.ImplantC2{{URL: normalizeC2URL(input.C2URL)}}, Format: format,
-		IsShellcode: input.OutputFormat == "shellcode", HTTPC2ConfigName: "default",
+		C2: []*clientpb.ImplantC2{{URL: c2URL}}, Format: format,
+		IsShellcode: format == clientpb.OutputFormat_SHELLCODE,
+		IsSharedLib: format == clientpb.OutputFormat_SHARED_LIB,
+		IsService:   format == clientpb.OutputFormat_SERVICE, HTTPC2ConfigName: "default",
 	}}
 	var generated *clientpb.Generate
-	err := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
+	err = s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
 		var err error
 		generated, err = rpc.Generate(ctx, req)
 		return err

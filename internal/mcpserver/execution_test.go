@@ -40,6 +40,7 @@ type executionRPC struct {
 	sessions       *clientpb.Sessions
 	processes      []*commonpb.Process
 	responseErr    string
+	migrateFailure bool
 	rpcErr         error
 	calls          []string
 }
@@ -108,7 +109,7 @@ func (f *executionRPC) RevToSelf(_ context.Context, req *sliverpb.RevToSelfReq, 
 func (f *executionRPC) Migrate(_ context.Context, req *clientpb.MigrateReq, _ ...grpc.CallOption) (*sliverpb.Migrate, error) {
 	f.migrateReq = req
 	f.calls = append(f.calls, "migrate")
-	return &sliverpb.Migrate{Success: true, Pid: req.Pid, Response: f.response()}, f.err()
+	return &sliverpb.Migrate{Success: !f.migrateFailure, Pid: req.Pid, Response: f.response()}, f.err()
 }
 func (f *executionRPC) Terminate(_ context.Context, req *sliverpb.TerminateReq, _ ...grpc.CallOption) (*sliverpb.Terminate, error) {
 	f.terminateReq = req
@@ -196,11 +197,24 @@ func TestGenerateFormatsAndImplantBuilds(t *testing.T) {
 		"build-a": {GOOS: "linux", GOARCH: "arm64", Format: clientpb.OutputFormat_EXECUTABLE, C2: []*clientpb.ImplantC2{{URL: "https://example", Priority: 2}}},
 	}}}
 	client := connectInventoryClient(t, &inventoryBackend{rpc: rpc}, nil)
-	for format, want := range map[string]clientpb.OutputFormat{"exe": clientpb.OutputFormat_EXECUTABLE, "shared": clientpb.OutputFormat_SHARED_LIB, "service": clientpb.OutputFormat_SERVICE} {
-		callInventoryTool(t, client, "sliver_generate", map[string]any{"c2_url": "dns://example", "output_format": format, "skip_symbols": false})
-		if rpc.generateReq.Config.Format != want || rpc.generateReq.Config.IsShellcode || rpc.generateReq.Config.ObfuscateSymbols {
-			t.Fatalf("format %s config = %#v", format, rpc.generateReq.Config)
+	for format, want := range map[string]struct {
+		format  clientpb.OutputFormat
+		shared  bool
+		service bool
+	}{"exe": {clientpb.OutputFormat_EXECUTABLE, false, false}, "shared": {clientpb.OutputFormat_SHARED_LIB, true, false}, "service": {clientpb.OutputFormat_SERVICE, false, true}} {
+		result := callInventoryTool(t, client, "sliver_generate", map[string]any{"c2_url": "dns://example", "output_format": format, "skip_symbols": false})
+		if result.IsError {
+			t.Fatalf("format %s: %s", format, resultText(t, result))
 		}
+		config := rpc.generateReq.Config
+		if config.Format != want.format || config.IsShellcode || config.IsSharedLib != want.shared || config.IsService != want.service || config.ObfuscateSymbols {
+			t.Fatalf("format %s config = %#v", format, config)
+		}
+	}
+	callsBefore := len(rpc.calls)
+	invalid := callInventoryTool(t, client, "sliver_generate", map[string]any{"c2_url": "https://example", "output_format": "invalid"})
+	if !invalid.IsError || !strings.Contains(resultText(t, invalid), "output_format") || len(rpc.calls) != callsBefore {
+		t.Fatalf("invalid format result/calls = %q / %v", resultText(t, invalid), rpc.calls)
 	}
 	result := callInventoryTool(t, client, "sliver_implant_builds", nil)
 	var rows []map[string]any
@@ -266,10 +280,14 @@ func TestTokenAndProcessRequests(t *testing.T) {
 			t.Fatalf("%s: %s", name, resultText(t, result))
 		}
 	}
+	systemConfig := rpc.getSystemReq.Config
+	if systemConfig == nil || systemConfig.GOOS != "windows" || systemConfig.GOARCH != "amd64" || systemConfig.Format != clientpb.OutputFormat_SHELLCODE || !systemConfig.IsShellcode || systemConfig.HTTPC2ConfigName != "default" || len(systemConfig.C2) != 1 || systemConfig.C2[0].URL != "https://c2.example" {
+		t.Fatalf("get system config = %#v", systemConfig)
+	}
 	if rpc.getSystemReq.HostingProcess != "spoolsv.exe" || rpc.makeTokenReq.Domain != "." || rpc.makeTokenReq.LogonType != 9 {
 		t.Fatalf("system/token = %#v / %#v", rpc.getSystemReq, rpc.makeTokenReq)
 	}
-	if rpc.runAsReq.Args != "/c echo hi" || rpc.runAsReq.Domain != "." || rpc.impersonateReq.Username != `DOMAIN\alice` || rpc.revertReq.Request.SessionID != "s1" {
+	if rpc.runAsReq.Args != `/c "echo hi"` || rpc.runAsReq.Domain != "." || rpc.impersonateReq.Username != `DOMAIN\alice` || rpc.revertReq.Request.SessionID != "s1" {
 		t.Fatalf("runas/token = %#v / %#v / %#v", rpc.runAsReq, rpc.impersonateReq, rpc.revertReq)
 	}
 	config := rpc.migrateReq.Config
@@ -307,7 +325,7 @@ func TestOPSECWarnBlockAndSilent(t *testing.T) {
 		calls   int
 	}{{"warn", false, 1}, {"block", true, 0}, {"silent", false, 1}} {
 		t.Run(test.mode, func(t *testing.T) {
-			rpc := &executionRPC{processes: []*commonpb.Process{{Executable: "CSFalconService.exe"}}}
+			rpc := &executionRPC{processes: []*commonpb.Process{{Executable: "CSFalconService.exe"}}, sessions: &clientpb.Sessions{Sessions: []*clientpb.Session{{ID: "s1", OS: "windows", Arch: "amd64", ActiveC2: "https://c2.example"}}}}
 			client := connectInventoryClient(t, &inventoryBackend{rpc: rpc}, nil)
 			t.Setenv("SLIVER_OPSEC_MODE", test.mode)
 			result := callInventoryTool(t, client, "sliver_get_system", map[string]any{"session_id": "s1"})
@@ -322,6 +340,98 @@ func TestOPSECWarnBlockAndSilent(t *testing.T) {
 				t.Fatalf("block = %q", text)
 			}
 		})
+	}
+}
+
+func TestGenerateValidatesAndPreservesC2Schemes(t *testing.T) {
+	for raw, want := range map[string]string{
+		"mtls://c2.example:8888":  "mtls://c2.example:8888",
+		"wg://c2.example:53":      "wg://c2.example:53",
+		"dns://c2.example":        "dns://c2.example",
+		"namedpipe://./pipe/test": "namedpipe://./pipe/test",
+		"tcp://c2.example:8080":   "tcp://c2.example:8080",
+		"c2.example:443":          "https://c2.example:443",
+	} {
+		t.Run(want, func(t *testing.T) {
+			rpc := &executionRPC{}
+			client := connectInventoryClient(t, &inventoryBackend{rpc: rpc}, nil)
+			result := callInventoryTool(t, client, "sliver_generate", map[string]any{"c2_url": raw})
+			if result.IsError || rpc.generateReq.Config.C2[0].URL != want {
+				t.Fatalf("C2 %q result/request = %q / %#v", raw, resultText(t, result), rpc.generateReq)
+			}
+		})
+	}
+	for _, raw := range []string{"ftp://c2.example", "https://", "://bad", "http://bad host"} {
+		t.Run("invalid_"+raw, func(t *testing.T) {
+			rpc := &executionRPC{}
+			backend := &inventoryBackend{rpc: rpc}
+			client := connectInventoryClient(t, backend, nil)
+			result := callInventoryTool(t, client, "sliver_generate", map[string]any{"c2_url": raw})
+			if !result.IsError || backend.doCalls != 0 {
+				t.Fatalf("invalid C2 %q result/calls = %q / %d", raw, resultText(t, result), backend.doCalls)
+			}
+		})
+	}
+}
+
+func TestMigrateRejectsZeroPIDAndUnsuccessfulResult(t *testing.T) {
+	newClient := func(rpc *executionRPC) (*mcpClientForExecution, *inventoryBackend) {
+		backend := &inventoryBackend{rpc: rpc}
+		return &mcpClientForExecution{connectInventoryClient(t, backend, nil), t}, backend
+	}
+	rpc := &executionRPC{}
+	client, backend := newClient(rpc)
+	t.Setenv("SLIVER_OPSEC_MODE", "silent")
+	result := client.call("sliver_migrate", map[string]any{"session_id": "s1", "pid": 0})
+	if !result.IsError || !strings.Contains(resultText(t, result), "pid") || backend.doCalls != 0 {
+		t.Fatalf("zero PID result/calls = %q / %d", resultText(t, result), backend.doCalls)
+	}
+
+	rpc = &executionRPC{migrateFailure: true, sessions: &clientpb.Sessions{Sessions: []*clientpb.Session{{ID: "s1", ActiveC2: "mtls://c2"}}}}
+	client, _ = newClient(rpc)
+	result = client.call("sliver_migrate", map[string]any{"session_id": "s1", "pid": 1234})
+	if !result.IsError || strings.Contains(resultText(t, result), `"status": "migrated"`) {
+		t.Fatalf("unsuccessful migration reported success: %q", resultText(t, result))
+	}
+}
+
+func TestSilentOPSECStillRequiresSessionIDWithoutRPC(t *testing.T) {
+	rpc := &executionRPC{}
+	backend := &inventoryBackend{rpc: rpc}
+	client := connectInventoryClient(t, backend, nil)
+	t.Setenv("SLIVER_OPSEC_MODE", "silent")
+	result := callInventoryTool(t, client, "sliver_execute_assembly", map[string]any{"session_id": "", "assembly_path": "unused.exe"})
+	if !result.IsError || resultText(t, result) != "session_id is required" || backend.doCalls != 0 {
+		t.Fatalf("silent empty ID result/calls = %q / %d", resultText(t, result), backend.doCalls)
+	}
+}
+
+func TestWriteArtifactRejectsDirectoryAndFinalSymlinkEscape(t *testing.T) {
+	workDir := t.TempDir()
+	outside := t.TempDir()
+	service := &Service{workDir: workDir}
+	if err := os.Symlink(outside, filepath.Join(workDir, "escape")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := service.writeArtifact("escape/payload.bin", "implant.bin", []byte("bad")); err == nil {
+		t.Fatal("directory symlink escape was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "payload.bin")); !os.IsNotExist(err) {
+		t.Fatalf("directory symlink target was written: %v", err)
+	}
+	target := filepath.Join(outside, "target.bin")
+	if err := os.WriteFile(target, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(workDir, "payload.bin")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.writeArtifact("payload.bin", "implant.bin", []byte("overwritten")); err == nil {
+		t.Fatal("final symlink was accepted")
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "original" {
+		t.Fatalf("final symlink target changed: %q, %v", data, err)
 	}
 }
 
