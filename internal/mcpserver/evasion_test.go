@@ -199,6 +199,85 @@ func TestEvasionPipelineRenameFailureIsNotComplete(t *testing.T) {
 	}
 }
 
+func writeEvasionTestKeys(t *testing.T, directory string) {
+	t.Helper()
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := evasion.EncryptShellcode([]byte("symlink fixture"), strings.NewReader(strings.Repeat("k", 48)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "crypto_keys.nim"), []byte(encrypted.NimModule), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEvasionBuildRejectsDirectorySymlinkEscape(t *testing.T) {
+	runner := &fakeMCPCommandRunner{writeOutputs: true}
+	service := evasionTestService(t, nil, &evasion.Compiler{Runner: runner, NimPath: "nim"})
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(service.workDir, "evasion")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	keysDir := t.TempDir()
+	writeEvasionTestKeys(t, keysDir)
+	_, err := service.buildLoaderArtifacts(context.Background(), buildLoadersInput{CallbackIP: "192.0.2.10", KeysDir: keysDir})
+	if err == nil {
+		t.Fatal("evasion directory symlink was accepted")
+	}
+	if _, statErr := os.Stat(filepath.Join(outside, "loader_remote.nim")); !os.IsNotExist(statErr) {
+		t.Fatalf("directory symlink target was written: %v", statErr)
+	}
+}
+
+func TestEvasionBuildRejectsFinalSourceSymlink(t *testing.T) {
+	runner := &fakeMCPCommandRunner{writeOutputs: true}
+	service := evasionTestService(t, nil, &evasion.Compiler{Runner: runner, NimPath: "nim"})
+	outputDir := filepath.Join(service.workDir, "evasion")
+	writeEvasionTestKeys(t, outputDir)
+	outside := filepath.Join(t.TempDir(), "outside.nim")
+	if err := os.WriteFile(outside, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(outputDir, "loader_remote.nim")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	_, err := service.buildLoaderArtifacts(context.Background(), buildLoadersInput{CallbackIP: "192.0.2.10"})
+	if err == nil {
+		t.Fatal("final Nim source symlink was accepted")
+	}
+	data, readErr := os.ReadFile(outside)
+	if readErr != nil || string(data) != "original" {
+		t.Fatalf("final source symlink target changed: %q, %v", data, readErr)
+	}
+}
+
+func TestEvasionBuildCannotWriteThroughFinalExecutableSymlink(t *testing.T) {
+	runner := &fakeMCPCommandRunner{writeOutputs: true}
+	service := evasionTestService(t, nil, &evasion.Compiler{Runner: runner, NimPath: "nim"})
+	outputDir := filepath.Join(service.workDir, "evasion")
+	writeEvasionTestKeys(t, outputDir)
+	outside := filepath.Join(t.TempDir(), "outside.exe")
+	if err := os.WriteFile(outside, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(outputDir, "loader_remote.exe")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := service.buildLoaderArtifacts(context.Background(), buildLoadersInput{CallbackIP: "192.0.2.10"}); err != nil {
+		t.Fatalf("safe removal of output symlink should allow a fresh regular output: %v", err)
+	}
+	data, readErr := os.ReadFile(outside)
+	if readErr != nil || string(data) != "original" {
+		t.Fatalf("final executable symlink target changed: %q, %v", data, readErr)
+	}
+	info, statErr := os.Lstat(filepath.Join(outputDir, "loader_remote.exe"))
+	if statErr != nil || !info.Mode().IsRegular() {
+		t.Fatalf("remote output is not a regular file: %v, %v", info, statErr)
+	}
+}
+
 func TestEvasionDefenderToolReturnsDetectedAndRejectsOtherFailures(t *testing.T) {
 	runner := &fakeMCPCommandRunner{result: evasion.CommandResult{ExitCode: 2, Stdout: "threat"}}
 	service := evasionTestService(t, nil, &fakeLoaderBuilder{})
@@ -215,13 +294,23 @@ func TestEvasionDefenderToolReturnsDetectedAndRejectsOtherFailures(t *testing.T)
 }
 
 type fakeMCPCommandRunner struct {
-	result evasion.CommandResult
-	err    error
-	calls  []evasion.Command
+	result       evasion.CommandResult
+	err          error
+	calls        []evasion.Command
+	writeOutputs bool
 }
 
 func (f *fakeMCPCommandRunner) Run(_ context.Context, command evasion.Command) (evasion.CommandResult, error) {
 	f.calls = append(f.calls, command)
+	if f.err == nil && f.result.ExitCode == 0 && f.writeOutputs {
+		for _, arg := range command.Args {
+			if strings.HasPrefix(arg, "-o:") {
+				if err := os.WriteFile(strings.TrimPrefix(arg, "-o:"), []byte("compiled"), 0o600); err != nil {
+					return f.result, err
+				}
+			}
+		}
+	}
 	return f.result, f.err
 }
 

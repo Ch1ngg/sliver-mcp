@@ -172,12 +172,12 @@ func nonemptyLoader(path, description string) error {
 	if path == "" {
 		return fmt.Errorf("%s path was not returned", description)
 	}
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return fmt.Errorf("inspect %s: %w", description, err)
 	}
-	if info.IsDir() || info.Size() == 0 {
-		return fmt.Errorf("%s is missing or empty", description)
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return fmt.Errorf("%s is not a regular nonempty file", description)
 	}
 	return nil
 }
@@ -186,12 +186,29 @@ func (s *Service) buildLoaderArtifacts(ctx context.Context, input buildLoadersIn
 	if err := validateRequired(input.CallbackIP, "callback_ip"); err != nil {
 		return buildLoadersOutput{}, err
 	}
-	outputDir, _, err := s.evasionDirectory(input.OutputDir, "")
+	outputDir, relativeDir, err := s.evasionDirectory(input.OutputDir, "")
 	if err != nil {
 		return buildLoadersOutput{}, err
 	}
-	if err := os.MkdirAll(outputDir, 0o700); err != nil {
-		return buildLoadersOutput{}, fmt.Errorf("create evasion output directory: %w", err)
+	workDir, err := filepath.Abs(s.workDir)
+	if err != nil {
+		return buildLoadersOutput{}, fmt.Errorf("resolve work directory: %w", err)
+	}
+	workDir, err = filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return buildLoadersOutput{}, fmt.Errorf("resolve real work directory: %w", err)
+	}
+	outputDir, err = securePrepareArtifactDirectory(workDir, relativeDir)
+	if err != nil {
+		return buildLoadersOutput{}, fmt.Errorf("prepare secure evasion output directory: %w", err)
+	}
+	writeBuildFile := func(path string, data []byte) error {
+		relativePath, err := filepath.Rel(workDir, path)
+		if err != nil || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) || filepath.IsAbs(relativePath) {
+			return fmt.Errorf("build artifact path must stay below WorkDir")
+		}
+		_, err = s.writeArtifact(relativePath, "", data)
+		return err
 	}
 	keysDir := input.KeysDir
 	if keysDir == "" {
@@ -208,7 +225,7 @@ func (s *Service) buildLoaderArtifacts(ctx context.Context, input buildLoadersIn
 	}
 	built, err := builder.Build(ctx, evasion.BuildOptions{
 		CallbackIP: input.CallbackIP, PayloadURL: input.PayloadURL, KeysDir: keysDir,
-		OutputDir: outputDir, EnablePatches: input.EnablePatches,
+		OutputDir: outputDir, EnablePatches: input.EnablePatches, WriteFile: writeBuildFile,
 	})
 	if err != nil {
 		return buildLoadersOutput{}, fmt.Errorf("build loaders: %w", err)

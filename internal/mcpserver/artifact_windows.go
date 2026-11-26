@@ -11,16 +11,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// secureWindowsDirectory walks one component at a time. An existing reparse
-// point is rejected before descending; a missing directory is created only
-// after its already-walked parent has passed the same checks.
-func secureWindowsDirectory(workDir, rel string) error {
+// secureWindowsDirectoryParts walks the supplied components. An existing
+// reparse point is rejected before descending; missing directories are created
+// only after their already-walked parent has passed the same checks.
+func secureWindowsDirectoryParts(workDir string, parts []string) error {
 	current := workDir
-	parts := strings.Split(rel, string(filepath.Separator))
-	for i, part := range parts {
-		if i == len(parts)-1 {
-			return nil
-		}
+	for _, part := range parts {
 		if part == "" || part == "." || part == ".." {
 			return fmt.Errorf("invalid output path component")
 		}
@@ -47,6 +43,23 @@ func secureWindowsDirectory(workDir, rel string) error {
 		}
 	}
 	return nil
+}
+
+func secureWindowsDirectory(workDir, rel string) error {
+	parts := strings.Split(rel, string(filepath.Separator))
+	return secureWindowsDirectoryParts(workDir, parts[:len(parts)-1])
+}
+
+func securePrepareArtifactDirectory(workDir, rel string) (string, error) {
+	parts := strings.Split(rel, string(filepath.Separator))
+	if err := secureWindowsDirectoryParts(workDir, parts); err != nil {
+		return "", err
+	}
+	path := filepath.Join(workDir, rel)
+	if err := os.Chmod(path, 0o700); err != nil {
+		return "", fmt.Errorf("secure output directory permissions: %w", err)
+	}
+	return path, nil
 }
 
 // secureWriteArtifact rejects reparse points while walking and creating each

@@ -87,6 +87,25 @@ func TestLoaderBuildArgumentsEnvironmentAndTemplates(t *testing.T) {
 		if call.Name != "nim-test" || call.Dir != outputDir {
 			t.Errorf("call %d name/dir = %q/%q", i, call.Name, call.Dir)
 		}
+		wantSource := result.RemoteSource
+		if i == 1 {
+			wantSource = result.LocalSource
+		}
+		if call.Args[len(call.Args)-1] != wantSource {
+			t.Errorf("call %d project source is not final argv: %v", i, call.Args)
+		}
+		patchIndex, sourceIndex := -1, -1
+		for index, arg := range call.Args {
+			if arg == "-d:enablePatches" {
+				patchIndex = index
+			}
+			if arg == wantSource {
+				sourceIndex = index
+			}
+		}
+		if patchIndex < 0 || patchIndex > sourceIndex {
+			t.Errorf("call %d patch option must precede project source: %v", i, call.Args)
+		}
 		joined := strings.Join(call.Args, " ")
 		for _, arg := range []string{"c", "-d:release", "-d:mingw", "--cpu:amd64", "--os:windows", "--gcc.exe:x86_64-w64-mingw32-gcc", "--gcc.linkerexe:x86_64-w64-mingw32-gcc", "-d:enablePatches"} {
 			if !strings.Contains(joined, arg) {
@@ -186,6 +205,80 @@ func TestLoaderRequiresTwoNonemptyOutputs(t *testing.T) {
 				t.Fatalf("result/error = %+v/%v", result, err)
 			}
 		})
+	}
+}
+
+func TestLoaderRejectsStaleOutputsWhenCompilerWritesNothing(t *testing.T) {
+	keysDir, outputDir := loaderFixture(t)
+	if err := os.Mkdir(outputDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"loader_remote.exe", "loader_local.exe"} {
+		if err := os.WriteFile(filepath.Join(outputDir, name), []byte("stale executable"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compiler := &Compiler{Runner: &fakeCommandRunner{}, NimPath: "nim"}
+	result, err := compiler.Build(context.Background(), BuildOptions{CallbackIP: "192.0.2.10", KeysDir: keysDir, OutputDir: outputDir})
+	if !errors.Is(err, ErrMissingOutput) {
+		t.Fatalf("stale outputs produced result/error = %+v/%v", result, err)
+	}
+	if _, statErr := os.Lstat(filepath.Join(outputDir, "loader_remote.exe")); !os.IsNotExist(statErr) {
+		t.Fatalf("stale remote output survived failed build: %v", statErr)
+	}
+}
+
+func TestLoaderRemoteDownloadHasExplicitBoundedAllocation(t *testing.T) {
+	keysDir, outputDir := loaderFixture(t)
+	compiler := &Compiler{Runner: &fakeCommandRunner{writeOutputs: true}, NimPath: "nim"}
+	result, err := compiler.Build(context.Background(), BuildOptions{CallbackIP: "192.0.2.10", KeysDir: keysDir, OutputDir: outputDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.ReadFile(result.RemoteSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(source)
+	for _, required := range []string{"LOADER_MAX_PAYLOAD", "available > LOADER_MAX_PAYLOAD - used"} {
+		if !strings.Contains(text, required) {
+			t.Errorf("remote download lacks bound %q", required)
+		}
+	}
+	check := strings.Index(text, "available > LOADER_MAX_PAYLOAD - used")
+	allocation := strings.Index(text, "realloc(buffer, used + available)")
+	if check < 0 || allocation < 0 || check > allocation {
+		t.Fatalf("size check does not precede realloc:\n%s", text)
+	}
+}
+
+func TestLoaderRepairsExistingKeyAndDirectoryPermissions(t *testing.T) {
+	keysDir, _ := loaderFixture(t)
+	outputDir := keysDir
+	keysPath := filepath.Join(outputDir, "crypto_keys.nim")
+	if err := os.Chmod(keysPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outputDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	compiler := &Compiler{Runner: &fakeCommandRunner{writeOutputs: true}, NimPath: "nim"}
+	if _, err := compiler.Build(context.Background(), BuildOptions{CallbackIP: "192.0.2.10", KeysDir: keysDir, OutputDir: outputDir}); err != nil {
+		t.Fatal(err)
+	}
+	keyInfo, err := os.Stat(keysPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keyInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("key mode = %04o, want 0600", keyInfo.Mode().Perm())
+	}
+	dirInfo, err := os.Stat(outputDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("output directory mode = %04o, want 0700", dirInfo.Mode().Perm())
 	}
 }
 
