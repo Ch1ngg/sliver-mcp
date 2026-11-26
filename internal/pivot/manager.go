@@ -34,7 +34,7 @@ type SOCKSInfo struct {
 
 // PortForwardInfo is the local identity of a TCP port forward.
 type PortForwardInfo struct {
-	ID        uint64 `json:"portfwd_id"`
+	ID        uint64 `json:"port_fwd_id"`
 	SessionID string `json:"session_id"`
 	Bind      string `json:"bind"`
 	Remote    string `json:"remote"`
@@ -272,6 +272,26 @@ func (m *Manager) removePortForward(expected *portForward) {
 func (m *Manager) CloseGeneration() error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	return m.closeGenerationLocked()
+}
+
+// Reconnect keeps generation cleanup and connection replacement in the same
+// operation critical section. Concurrent starts cannot open a stream on the
+// old RPC after cleanup or on the new RPC before reconnect has completed.
+func (m *Manager) Reconnect(reconnect func() error) error {
+	if reconnect == nil {
+		return errors.New("reconnect callback is required")
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if err := m.closeGenerationLocked(); err != nil {
+		return err
+	}
+	return reconnect()
+}
+
+// closeGenerationLocked tears down one generation. m.opMu must be held.
+func (m *Manager) closeGenerationLocked() error {
 	m.mu.Lock()
 	cancel := m.cancel
 	proxies := make([]*socksProxy, 0, len(m.socks))

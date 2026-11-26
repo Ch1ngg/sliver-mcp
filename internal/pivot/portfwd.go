@@ -428,7 +428,10 @@ func (p *portForward) handle(connection net.Conn) {
 		_, copyErr := io.Copy(connection, tunnel)
 		errs <- copyErr
 	}()
-	<-errs
+	select {
+	case <-errs:
+	case <-tunnel.done:
+	}
 	_ = connection.Close()
 	p.router.closeTunnel(tunnel)
 	copies.Wait()

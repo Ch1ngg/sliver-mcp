@@ -47,6 +47,11 @@ type testRPC struct {
 	closedTunnels   []uint64
 	portfwdRequests []*sliverpb.PortfwdReq
 	nextTunnel      uint64
+
+	blockCreateTunnel    bool
+	createTunnelStarted  chan struct{}
+	createTunnelCanceled chan struct{}
+	closeTunnelCalled    chan struct{}
 }
 
 func newTestRPC() *testRPC { return &testRPC{nextTunnel: 100} }
@@ -91,7 +96,23 @@ func (r *testRPC) CloseSocks(_ context.Context, req *sliverpb.Socks, _ ...grpc.C
 	return &commonpb.Empty{}, nil
 }
 
-func (r *testRPC) CreateTunnel(_ context.Context, req *sliverpb.Tunnel, _ ...grpc.CallOption) (*sliverpb.Tunnel, error) {
+func (r *testRPC) CreateTunnel(ctx context.Context, req *sliverpb.Tunnel, _ ...grpc.CallOption) (*sliverpb.Tunnel, error) {
+	r.mu.Lock()
+	blocked := r.blockCreateTunnel
+	started := r.createTunnelStarted
+	canceled := r.createTunnelCanceled
+	r.mu.Unlock()
+	if blocked {
+		if started != nil {
+			close(started)
+		}
+		<-ctx.Done()
+		if canceled != nil {
+			close(canceled)
+		}
+		return nil, ctx.Err()
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.createTunnelErr != nil {
@@ -105,7 +126,11 @@ func (r *testRPC) CreateTunnel(_ context.Context, req *sliverpb.Tunnel, _ ...grp
 func (r *testRPC) CloseTunnel(_ context.Context, req *sliverpb.Tunnel, _ ...grpc.CallOption) (*commonpb.Empty, error) {
 	r.mu.Lock()
 	r.closedTunnels = append(r.closedTunnels, req.TunnelID)
+	called := r.closeTunnelCalled
 	r.mu.Unlock()
+	if called != nil {
+		called <- struct{}{}
+	}
 	return &commonpb.Empty{}, nil
 }
 
@@ -637,6 +662,152 @@ func TestPortForwardCloseCancelsPendingBind(t *testing.T) {
 	rpc.mu.Unlock()
 	if !reflect.DeepEqual(closed, []uint64{bind.TunnelID}) {
 		t.Fatalf("pending CloseTunnel IDs = %v, want %d", closed, bind.TunnelID)
+	}
+	assertDialClosed(t, info.Bind)
+}
+
+type writeSignalConn struct {
+	net.Conn
+	writeStarted chan struct{}
+	writeOnce    sync.Once
+}
+
+func (c *writeSignalConn) Write(data []byte) (int, error) {
+	c.writeOnce.Do(func() { close(c.writeStarted) })
+	return c.Conn.Write(data)
+}
+
+type activeRelayFixture struct {
+	forward  *portForward
+	rpc      *testRPC
+	stream   *testTunnelStream
+	conn     *writeSignalConn
+	peer     net.Conn
+	done     chan struct{}
+	tunnelID uint64
+}
+
+func newActiveRelayFixture(t *testing.T) *activeRelayFixture {
+	t.Helper()
+	rpc := newTestRPC()
+	rpc.closeTunnelCalled = make(chan struct{}, 2)
+	manager := NewManager(&testBackend{rpc: rpc})
+	router, err := manager.ensureRouter(manager.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := rpc.tunnelStream(t, 0)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, peer := net.Pipe()
+	conn := &writeSignalConn{Conn: local, writeStarted: make(chan struct{})}
+	ctx, cancel := context.WithCancel(manager.ctx)
+	forward := newPortForward(manager, router, ctx, cancel, listener, "session-a", "target:80", "target", 80)
+	forward.info.ID = 1
+	forward.info.Bind = listener.Addr().String()
+	forward.connections[conn] = struct{}{}
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		_ = conn.Close()
+		_ = peer.Close()
+		cancel()
+		_ = listener.Close()
+		_ = manager.Close()
+	})
+	forward.wg.Add(1)
+	go func() {
+		defer close(done)
+		forward.handle(conn)
+	}()
+	bind := receiveTunnelFrame(t, stream)
+	stream.recv <- &sliverpb.TunnelData{TunnelID: bind.TunnelID, SessionID: "session-a"}
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		rpc.mu.Lock()
+		calls := len(rpc.portfwdRequests)
+		rpc.mu.Unlock()
+		if calls == 1 {
+			return &activeRelayFixture{forward: forward, rpc: rpc, stream: stream, conn: conn, peer: peer, done: done, tunnelID: bind.TunnelID}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("active relay did not issue Portfwd")
+	return nil
+}
+
+func TestTunnelOverflowClosesConnectionAndJoinsRelayWorkers(t *testing.T) {
+	fixture := newActiveRelayFixture(t)
+	fixture.stream.recv <- &sliverpb.TunnelData{TunnelID: fixture.tunnelID, Data: []byte{1}}
+	select {
+	case <-fixture.conn.writeStarted:
+	case <-time.After(time.Second):
+		t.Fatal("relay did not block writing to the unread local peer")
+	}
+	for range tunnelQueueSize + 1 {
+		fixture.stream.recv <- &sliverpb.TunnelData{TunnelID: fixture.tunnelID, Data: []byte{1}}
+	}
+	select {
+	case <-fixture.done:
+	case <-time.After(time.Second):
+		t.Fatal("receive overflow did not wake and join both relay workers")
+	}
+	select {
+	case <-fixture.rpc.closeTunnelCalled:
+	case <-time.After(time.Second):
+		t.Fatal("receive overflow did not finish CloseTunnel cleanup")
+	}
+	_ = fixture.peer.Close()
+}
+
+func TestPortForwardCloseJoinsActiveRelayWorkers(t *testing.T) {
+	fixture := newActiveRelayFixture(t)
+	closed := make(chan struct{})
+	go func() {
+		_ = fixture.forward.Close()
+		close(closed)
+	}()
+	select {
+	case <-fixture.done:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not join active relay handler and both copy workers")
+	}
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("port-forward Close remained blocked")
+	}
+	select {
+	case <-fixture.rpc.closeTunnelCalled:
+	case <-time.After(time.Second):
+		t.Fatal("active relay Close did not finish CloseTunnel")
+	}
+	_ = fixture.peer.Close()
+}
+
+func TestPortForwardRemoveCancelsAndJoinsPendingRPC(t *testing.T) {
+	manager, rpc := newTestManager(t)
+	rpc.blockCreateTunnel = true
+	rpc.createTunnelStarted = make(chan struct{})
+	rpc.createTunnelCanceled = make(chan struct{})
+	info, err := manager.AddPortForward(context.Background(), "session-a", "127.0.0.1:0", "target:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := dialTCP(t, info.Bind)
+	defer conn.Close()
+	select {
+	case <-rpc.createTunnelStarted:
+	case <-time.After(time.Second):
+		t.Fatal("accepted connection did not enter CreateTunnel")
+	}
+	if _, err = manager.RemovePortForward(info.ID, "session-a"); err != nil {
+		t.Fatalf("RemovePortForward: %v", err)
+	}
+	select {
+	case <-rpc.createTunnelCanceled:
+	default:
+		t.Fatal("RemovePortForward returned before pending CreateTunnel observed cancellation and its worker exited")
 	}
 	assertDialClosed(t, info.Bind)
 }
