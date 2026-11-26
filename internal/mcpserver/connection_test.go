@@ -161,6 +161,7 @@ func TestConnectionRegistersCoreTools(t *testing.T) {
 		"sliver_registry_read", "sliver_registry_write", "sliver_registry_create_key",
 		"sliver_start_service", "sliver_stop_service", "sliver_remove_service",
 		"sliver_get_env", "sliver_set_env", "sliver_website_add", "sliver_websites",
+		"sliver_socks_start", "sliver_socks_stop", "sliver_portfwd_add", "sliver_portfwd_list", "sliver_portfwd_rm",
 		"sliver_state_add_target", "sliver_state_targets", "sliver_state_auto_discover",
 		"sliver_state_add_cred", "sliver_state_creds", "sliver_state_add_finding",
 		"sliver_state_findings", "sliver_state_log_access", "sliver_state_summary",

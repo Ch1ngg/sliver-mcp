@@ -6,6 +6,7 @@ import (
 	"io"
 	"sync"
 
+	"github.com/Ch1ngg/sliver-mcp/internal/pivot"
 	"github.com/Ch1ngg/sliver-mcp/internal/state"
 	"github.com/bishopfox/sliver/protobuf/clientpb"
 	"github.com/bishopfox/sliver/protobuf/rpcpb"
@@ -32,6 +33,7 @@ type Service struct {
 	Server *mcp.Server
 
 	backend Backend
+	pivots  *pivot.Manager
 	state   *state.Store
 	workDir string
 
@@ -54,15 +56,18 @@ func New(options Options) *Service {
 			Version: version,
 		}, nil),
 		backend: options.Backend,
+		pivots:  pivot.NewManager(options.Backend),
 		state:   options.State,
 		workDir: options.WorkDir,
 	}
+	_ = service.addCloser(service.pivots)
 	service.registerConnectionTools()
 	service.registerSessionTools()
 	service.registerImplantTools()
 	service.registerExecutionTools()
 	service.registerFilesystemTools()
 	service.registerNetworkTools()
+	service.registerPivotTools()
 	service.registerRegistryTools()
 	service.registerServiceTools()
 	service.registerWebsiteTools()

@@ -88,6 +88,9 @@ func (s *Service) status(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInp
 }
 
 func (s *Service) reconnect(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, any, error) {
+	if err := s.pivots.CloseGeneration(); err != nil {
+		return errorResult(err), nil, nil
+	}
 	version, err := s.backend.Reconnect(ctx)
 	if err != nil {
 		return errorResult(err), nil, nil
