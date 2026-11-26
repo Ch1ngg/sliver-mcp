@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/bishopfox/sliver/protobuf/rpcpb"
 	"github.com/bishopfox/sliver/protobuf/sliverpb"
@@ -48,6 +49,14 @@ func validateRegistryFields(sessionID, hive, regPath string) error {
 		return err
 	}
 	return validateRequired(regPath, "reg_path")
+}
+
+func splitRegistryCreatePath(regPath string) (string, string, error) {
+	parent, key, ok := strings.CutLast(regPath, `\`)
+	if !ok || strings.TrimSpace(parent) == "" || strings.TrimSpace(key) == "" {
+		return "", "", fmt.Errorf("reg_path must include a non-empty parent path and key name")
+	}
+	return parent, key, nil
 }
 
 func (s *Service) registryRead(ctx context.Context, _ *mcp.CallToolRequest, input registryReadInput) (*mcp.CallToolResult, any, error) {
@@ -116,6 +125,10 @@ func (s *Service) registryCreateKey(ctx context.Context, _ *mcp.CallToolRequest,
 	if err := validateRegistryFields(input.SessionID, input.Hive, input.RegPath); err != nil {
 		return errorResult(err), nil, nil
 	}
+	parentPath, key, err := splitRegistryCreatePath(input.RegPath)
+	if err != nil {
+		return errorResult(err), nil, nil
+	}
 	warning, blocked := s.opsecPreflight(ctx, input.SessionID, "sliver_registry_create_key")
 	if blocked != nil {
 		return blocked, nil, nil
@@ -124,7 +137,7 @@ func (s *Service) registryCreateKey(ctx context.Context, _ *mcp.CallToolRequest,
 	rpcErr := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
 		var err error
 		result, err = rpc.RegistryCreateKey(ctx, &sliverpb.RegistryCreateKeyReq{
-			Hive: input.Hive, Path: input.RegPath, Hostname: input.Hostname,
+			Hive: input.Hive, Path: parentPath, Key: key, Hostname: input.Hostname,
 			Request: sessionRequest(input.SessionID),
 		})
 		return err

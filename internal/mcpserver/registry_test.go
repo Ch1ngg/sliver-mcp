@@ -99,7 +99,7 @@ func TestRegistryReadWriteAndCreateKeyMapping(t *testing.T) {
 	if result.IsError || resultText(t, result) != `Registry key created: HKLM\SOFTWARE\Example\NewKey` {
 		t.Fatalf("registry create result = %q", resultText(t, result))
 	}
-	if req := rpc.createKeyReq; req.Hive != "HKLM" || req.Path != `SOFTWARE\Example\NewKey` || req.Key != "" || req.Hostname != "dc01.example" || req.Request.SessionID != "s1" {
+	if req := rpc.createKeyReq; req.Hive != "HKLM" || req.Path != `SOFTWARE\Example` || req.Key != "NewKey" || req.Hostname != "dc01.example" || req.Request.SessionID != "s1" {
 		t.Fatalf("registry create request = %#v", req)
 	}
 }
@@ -118,6 +118,11 @@ func TestRegistryRejectsRequiredEmptyFieldsWithoutRPC(t *testing.T) {
 		{"write_path", "sliver_registry_write", map[string]any{"session_id": "s1", "hive": "HKLM", "reg_path": "", "key": "Value", "value": "data"}},
 		{"write_key", "sliver_registry_write", map[string]any{"session_id": "s1", "hive": "HKLM", "reg_path": "Software", "key": "", "value": "data"}},
 		{"create_path", "sliver_registry_create_key", map[string]any{"session_id": "s1", "hive": "HKLM", "reg_path": ""}},
+		{"create_root_only", "sliver_registry_create_key", map[string]any{"session_id": "s1", "hive": "HKLM", "reg_path": "NewKey"}},
+		{"create_empty_parent", "sliver_registry_create_key", map[string]any{"session_id": "s1", "hive": "HKLM", "reg_path": `\NewKey`}},
+		{"create_blank_parent", "sliver_registry_create_key", map[string]any{"session_id": "s1", "hive": "HKLM", "reg_path": `   \NewKey`}},
+		{"create_trailing_separator", "sliver_registry_create_key", map[string]any{"session_id": "s1", "hive": "HKLM", "reg_path": `SOFTWARE\Example\`}},
+		{"create_blank_key", "sliver_registry_create_key", map[string]any{"session_id": "s1", "hive": "HKLM", "reg_path": `SOFTWARE\Example\   `}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
