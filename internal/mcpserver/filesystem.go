@@ -8,6 +8,7 @@ import (
 
 	"github.com/bishopfox/sliver/protobuf/rpcpb"
 	"github.com/bishopfox/sliver/protobuf/sliverpb"
+	"github.com/bishopfox/sliver/util/encoders"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -202,6 +203,15 @@ func (s *Service) download(ctx context.Context, _ *mcp.CallToolRequest, input do
 		return errorResult(err), nil, nil
 	}
 	data := result.Data
+	if result.Encoder == "gzip" {
+		decoded, err := (encoders.Gzip{}).Decode(data)
+		if err != nil {
+			return errorResult(fmt.Errorf("decode gzip download: %w", err)), nil, nil
+		}
+		data = decoded
+	} else if result.Encoder != "" {
+		return errorResult(fmt.Errorf("unsupported download encoder %q", result.Encoder)), nil, nil
+	}
 	if len(data) == 0 {
 		return textResult(fmt.Sprintf("Downloaded empty file from %s.", input.RemotePath), false), nil, nil
 	}
@@ -211,10 +221,10 @@ func (s *Service) download(ctx context.Context, _ *mcp.CallToolRequest, input do
 		}
 		return textResult(fmt.Sprintf("Downloaded %d bytes from %s to %s.", len(data), input.RemotePath, input.SaveTo), false), nil, nil
 	}
-	encoded := base64.StdEncoding.EncodeToString(data)
-	if len(encoded) > 10000 {
+	if base64.StdEncoding.EncodedLen(len(data)) > 10000 {
 		return textResult(fmt.Sprintf("Downloaded %d bytes from %s. File too large to display. Call again with save_to parameter.", len(data), input.RemotePath), false), nil, nil
 	}
+	encoded := base64.StdEncoding.EncodeToString(data)
 	return textResult(fmt.Sprintf("Downloaded %d bytes from %s:\n[base64]\n%s", len(data), input.RemotePath, encoded), false), nil, nil
 }
 

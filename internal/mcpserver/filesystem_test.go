@@ -15,6 +15,7 @@ import (
 	"github.com/bishopfox/sliver/protobuf/commonpb"
 	"github.com/bishopfox/sliver/protobuf/rpcpb"
 	"github.com/bishopfox/sliver/protobuf/sliverpb"
+	"github.com/bishopfox/sliver/util/encoders"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/grpc"
 )
@@ -267,6 +268,110 @@ func TestDownloadBase64Boundaries(t *testing.T) {
 			}
 			if got := resultText(t, result); got != want {
 				t.Fatalf("download text length/content = %d, want %d", len(got), len(want))
+			}
+		})
+	}
+}
+
+func gzipFixture(t *testing.T, data []byte) []byte {
+	t.Helper()
+	encoded, err := (encoders.Gzip{}).Encode(data)
+	if err != nil {
+		t.Fatalf("gzip fixture: %v", err)
+	}
+	return encoded
+}
+
+func TestDownloadGzipDecoding(t *testing.T) {
+	workDir := t.TempDir()
+	original := []byte{0, 1, 2, 0xff}
+	rpc := &filesystemRPC{downloadResult: &sliverpb.Download{Encoder: "gzip", Data: gzipFixture(t, original)}}
+	client, _ := connectFilesystemClient(t, rpc, workDir)
+
+	result := callInventoryTool(t, client, "sliver_download", map[string]any{"session_id": "s1", "remote_path": "/remote/gzip"})
+	want := fmt.Sprintf("Downloaded 4 bytes from /remote/gzip:\n[base64]\n%s", base64.StdEncoding.EncodeToString(original))
+	if result.IsError || resultText(t, result) != want {
+		t.Fatalf("gzip base64 result = %q, want %q", resultText(t, result), want)
+	}
+
+	rpc.downloadResult = &sliverpb.Download{Encoder: "gzip", Data: gzipFixture(t, []byte{})}
+	result = callInventoryTool(t, client, "sliver_download", map[string]any{
+		"session_id": "s1", "remote_path": "/remote/empty", "save_to": "gzip-empty.bin",
+	})
+	if result.IsError || resultText(t, result) != "Downloaded empty file from /remote/empty." {
+		t.Fatalf("gzip empty result = %q", resultText(t, result))
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "gzip-empty.bin")); !os.IsNotExist(err) {
+		t.Fatalf("gzip empty download created a file: %v", err)
+	}
+
+	rpc.downloadResult = &sliverpb.Download{Encoder: "gzip", Data: gzipFixture(t, original)}
+	result = callInventoryTool(t, client, "sliver_download", map[string]any{
+		"session_id": "s1", "remote_path": "/remote/gzip", "save_to": "gzip/file.bin",
+	})
+	if result.IsError || resultText(t, result) != "Downloaded 4 bytes from /remote/gzip to gzip/file.bin." {
+		t.Fatalf("gzip save result = %q", resultText(t, result))
+	}
+	path := filepath.Join(workDir, "gzip", "file.bin")
+	data, err := os.ReadFile(path)
+	if err != nil || !reflect.DeepEqual(data, original) {
+		t.Fatalf("gzip saved bytes = %v, %v", data, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("gzip saved mode = %o, %v", info.Mode().Perm(), err)
+	}
+}
+
+func TestDownloadGzipBase64Boundaries(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		size int
+	}{{"encoded_length_10000", 7500}, {"encoded_length_10004", 7501}} {
+		t.Run(test.name, func(t *testing.T) {
+			original := make([]byte, test.size)
+			for i := range original {
+				original[i] = byte(i % 251)
+			}
+			rpc := &filesystemRPC{downloadResult: &sliverpb.Download{Encoder: "gzip", Data: gzipFixture(t, original)}}
+			client, _ := connectFilesystemClient(t, rpc, "")
+			result := callInventoryTool(t, client, "sliver_download", map[string]any{"session_id": "s1", "remote_path": "/remote/gzip"})
+			encoded := base64.StdEncoding.EncodeToString(original)
+			var want string
+			if len(encoded) == 10000 {
+				want = fmt.Sprintf("Downloaded %d bytes from /remote/gzip:\n[base64]\n%s", test.size, encoded)
+			} else {
+				if len(encoded) != 10004 {
+					t.Fatalf("encoded boundary length = %d", len(encoded))
+				}
+				want = fmt.Sprintf("Downloaded %d bytes from /remote/gzip. File too large to display. Call again with save_to parameter.", test.size)
+			}
+			if result.IsError || resultText(t, result) != want {
+				t.Fatalf("gzip boundary result length = %d, want %d", len(resultText(t, result)), len(want))
+			}
+		})
+	}
+}
+
+func TestDownloadRejectsInvalidEncoding(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		encoder string
+		data    []byte
+		want    string
+	}{{"corrupt_gzip", "gzip", []byte("not a gzip stream"), "gzip"}, {"unknown_encoder", "base64", []byte("encoded"), "encoder"}} {
+		t.Run(test.name, func(t *testing.T) {
+			workDir := t.TempDir()
+			rpc := &filesystemRPC{downloadResult: &sliverpb.Download{Encoder: test.encoder, Data: test.data}}
+			client, _ := connectFilesystemClient(t, rpc, workDir)
+			result := callInventoryTool(t, client, "sliver_download", map[string]any{
+				"session_id": "s1", "remote_path": "/remote/file", "save_to": "invalid.bin",
+			})
+			if !result.IsError || !strings.Contains(resultText(t, result), test.want) {
+				t.Fatalf("invalid encoding result = %#v %q", result, resultText(t, result))
+			}
+			if _, err := os.Stat(filepath.Join(workDir, "invalid.bin")); !os.IsNotExist(err) {
+				t.Fatalf("invalid encoding created a file: %v", err)
 			}
 		})
 	}
