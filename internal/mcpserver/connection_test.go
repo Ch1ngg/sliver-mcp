@@ -90,7 +90,12 @@ func (*inventoryBackend) Close() error { return nil }
 
 func connectInventoryClient(t *testing.T, backend *inventoryBackend, store *state.Store) *mcp.ClientSession {
 	t.Helper()
-	service := New(Options{Backend: backend, State: store, WorkDir: t.TempDir(), Version: "test"})
+	return connectInventoryClientWithWorkDir(t, backend, store, t.TempDir())
+}
+
+func connectInventoryClientWithWorkDir(t *testing.T, backend *inventoryBackend, store *state.Store, workDir string) *mcp.ClientSession {
+	t.Helper()
+	service := New(Options{Backend: backend, State: store, WorkDir: workDir, Version: "test"})
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := service.Server.Connect(context.Background(), serverTransport, nil)
 	if err != nil {
@@ -151,9 +156,11 @@ func TestConnectionRegistersTasksTwoAndThreeTools(t *testing.T) {
 		"sliver_execute", "sliver_execute_assembly", "sliver_execute_shellcode", "sliver_sideload",
 		"sliver_get_system", "sliver_make_token", "sliver_run_as", "sliver_impersonate",
 		"sliver_revert_to_self", "sliver_migrate", "sliver_terminate_process", "sliver_process_dump",
+		"sliver_ls", "sliver_cd", "sliver_pwd", "sliver_upload", "sliver_download",
+		"sliver_rm", "sliver_mkdir", "sliver_screenshot", "sliver_ps", "sliver_netstat", "sliver_ifconfig",
 	}
 	if len(names) != len(want) {
-		t.Fatalf("registered tools = %v, want exactly %d Task 2 and Task 3 tools", names, len(want))
+		t.Fatalf("registered tools = %v, want exactly %d core tools", names, len(want))
 	}
 	for _, name := range want {
 		found := false
