@@ -80,8 +80,9 @@ func TestPlaybookExactCommandOrderAndStaticWindowsArgv(t *testing.T) {
 	tests := []struct {
 		tool     string
 		commands []expectedPlaybookCommand
+		wantPs   int
 	}{
-		{tool: "sliver_playbook_initial_recon", commands: initialReconCommands},
+		{tool: "sliver_playbook_initial_recon", commands: initialReconCommands, wantPs: 1},
 		{tool: "sliver_playbook_privesc_check", commands: privescCheckCommands},
 		{tool: "sliver_playbook_cred_harvest", commands: credentialHarvestCommands},
 		{tool: "sliver_playbook_persist_check", commands: persistenceCheckCommands},
@@ -101,6 +102,14 @@ func TestPlaybookExactCommandOrderAndStaticWindowsArgv(t *testing.T) {
 				req := rpc.executeReqs[i]
 				if req.Path != expected.exe || !reflect.DeepEqual(req.Args, expected.args) || !req.Output || req.Request.SessionID != "session-1" {
 					t.Errorf("call %d = %q %#v output=%v session=%q; want %q %#v", i, req.Path, req.Args, req.Output, req.Request.SessionID, expected.exe, expected.args)
+				}
+			}
+			if len(rpc.psReqs) != test.wantPs {
+				t.Fatalf("Ps calls = %d, want %d", len(rpc.psReqs), test.wantPs)
+			}
+			for _, req := range rpc.psReqs {
+				if req.Request.SessionID != "session-1" {
+					t.Errorf("Ps session = %q", req.Request.SessionID)
 				}
 			}
 		})
@@ -214,19 +223,35 @@ func TestInitialReconProcessSampleOPSECDetectionAndState(t *testing.T) {
 }
 
 func TestInitialReconOPSECFailureIsNotDetection(t *testing.T) {
-	rpc := &workflowRPC{executeFunc: discoveryFixture, psErr: errors.New("process RPC unavailable")}
-	client := connectInventoryClient(t, &inventoryBackend{rpc: rpc}, nil)
-	output := decodeInventoryResult(t, callInventoryTool(t, client, "sliver_playbook_initial_recon", map[string]any{"session_id": "session-1"}))
-	summary := output["summary"].(map[string]any)
-	if summary["edr_detected"] != false || len(summary["edr_products"].([]any)) != 0 || !strings.Contains(summary["opsec_error"].(string), "process RPC unavailable") {
-		t.Fatalf("OPSEC failure was hidden or treated as detection: %#v", summary)
+	tests := []struct {
+		name    string
+		rpc     *workflowRPC
+		wantErr string
+	}{
+		{name: "transport", rpc: &workflowRPC{psErr: errors.New("process RPC unavailable")}, wantErr: "process RPC unavailable"},
+		{name: "nil response", rpc: &workflowRPC{psNilResponse: true}, wantErr: "ps returned no response"},
+		{name: "embedded response", rpc: &workflowRPC{psResult: &sliverpb.Ps{Response: &commonpb.Response{Err: "ps denied"}}}, wantErr: "ps denied"},
 	}
-	sections := output["sections"].(map[string]any)
-	if !strings.Contains(sections["processes_sample"].(string), "process RPC unavailable") {
-		t.Fatalf("process error section = %#v", sections["processes_sample"])
-	}
-	if _, exists := sections["opsec_warning"]; exists {
-		t.Fatalf("OPSEC failure manufactured a detection warning: %#v", sections)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			test.rpc.executeFunc = discoveryFixture
+			client := connectInventoryClient(t, &inventoryBackend{rpc: test.rpc}, nil)
+			output := decodeInventoryResult(t, callInventoryTool(t, client, "sliver_playbook_initial_recon", map[string]any{"session_id": "session-1"}))
+			summary := output["summary"].(map[string]any)
+			if summary["edr_detected"] != false || len(summary["edr_products"].([]any)) != 0 || !strings.Contains(summary["opsec_error"].(string), test.wantErr) {
+				t.Fatalf("OPSEC failure was hidden or treated as detection: %#v", summary)
+			}
+			sections := output["sections"].(map[string]any)
+			if !strings.Contains(sections["processes_sample"].(string), test.wantErr) {
+				t.Fatalf("process error section = %#v", sections["processes_sample"])
+			}
+			if _, exists := sections["opsec_warning"]; exists {
+				t.Fatalf("OPSEC failure manufactured a detection warning: %#v", sections)
+			}
+			if len(test.rpc.psReqs) != 1 || test.rpc.psReqs[0].Request.SessionID != "session-1" {
+				t.Fatalf("Ps requests = %#v", test.rpc.psReqs)
+			}
+		})
 	}
 }
 
@@ -244,6 +269,101 @@ func TestInitialReconStateDatabaseFailureIsVisible(t *testing.T) {
 	stateResult := output["state_db"].(map[string]any)
 	if !strings.Contains(fmt.Sprint(stateResult["error"]), "closed") {
 		t.Fatalf("closed state DB error was hidden: %#v", stateResult)
+	}
+}
+
+func TestInitialReconStateNilAndEmptyHostname(t *testing.T) {
+	t.Run("nil state is visible", func(t *testing.T) {
+		rpc := &workflowRPC{executeFunc: discoveryFixture}
+		client := connectInventoryClient(t, &inventoryBackend{rpc: rpc}, nil)
+		output := decodeInventoryResult(t, callInventoryTool(t, client, "sliver_playbook_initial_recon", map[string]any{"session_id": "session-1"}))
+		stateResult := output["state_db"].(map[string]any)
+		if !strings.Contains(fmt.Sprint(stateResult["error"]), "not configured") {
+			t.Fatalf("nil state DB error was hidden: %#v", stateResult)
+		}
+	})
+	t.Run("empty hostname skips state", func(t *testing.T) {
+		store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rpc := &workflowRPC{}
+		rpc.executeFunc = func(req *sliverpb.ExecuteReq) (*sliverpb.Execute, error) {
+			if req.Path == "hostname" || req.Path == "systeminfo" {
+				return &sliverpb.Execute{Response: &commonpb.Response{}}, nil
+			}
+			return discoveryFixture(req)
+		}
+		client := connectInventoryClient(t, &inventoryBackend{rpc: rpc}, store)
+		output := decodeInventoryResult(t, callInventoryTool(t, client, "sliver_playbook_initial_recon", map[string]any{"session_id": "session-1"}))
+		stateResult := output["state_db"].(map[string]any)
+		if stateResult["skipped"] != true || stateResult["reason"] != "no hostname in summary" || stateResult["error"] != nil {
+			t.Fatalf("empty hostname state result = %#v", stateResult)
+		}
+		targets, err := store.ListTargets(context.Background())
+		if err != nil || len(targets) != 0 {
+			t.Fatalf("empty hostname created targets: %#v, %v", targets, err)
+		}
+	})
+}
+
+func TestPrivescAdminRequiresEnabledAdministratorsGroup(t *testing.T) {
+	tests := []struct {
+		name   string
+		groups string
+		want   bool
+	}{
+		{
+			name:   "UAC split token deny only",
+			groups: `BUILTIN\Administrators Alias S-1-5-32-544 Group used for deny only`,
+			want:   false,
+		},
+		{
+			name:   "disabled administrators group",
+			groups: `BUILTIN\Administrators Alias S-1-5-32-544 Disabled group`,
+			want:   false,
+		},
+		{
+			name:   "deny only wins even with enabled text",
+			groups: `BUILTIN\Administrators Alias S-1-5-32-544 Enabled by default, Group used for deny only`,
+			want:   false,
+		},
+		{
+			name:   "enabled administrators group",
+			groups: `BUILTIN\Administrators Alias S-1-5-32-544 Enabled by default, Enabled group`,
+			want:   true,
+		},
+		{
+			name:   "enabled local administrators group without SID",
+			groups: `Administrators Alias Enabled group`,
+			want:   true,
+		},
+		{
+			name:   "unrelated administrator text",
+			groups: `CORP\Administrator Report Readers Alias S-1-5-21-1000 Enabled group`,
+			want:   false,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			summary := summarizePrivesc(map[string]string{"groups": test.groups})
+			if summary.IsAdmin != test.want {
+				t.Fatalf("is_admin = %v, want %v; groups=%q", summary.IsAdmin, test.want, test.groups)
+			}
+		})
+	}
+}
+
+func TestCredentialSummaryRequiresWindowsFileRecords(t *testing.T) {
+	sections := map[string]string{
+		"sam_backup_check": "Volume in drive C is SAM\n01/02/2024 10:00 AM <DIR> SAM\nFile Not Found C:\\Windows\\Repair\\SAM\nSAM",
+		"chrome_logins":    "01/02/2024 10:00 AM <DIR> Login Data\nLogin Data",
+		"edge_logins":      "Directory of C:\\Users\\alice\\AppData\\Login Data\n1 File(s) 100 bytes",
+		"firefox_profiles": "01/02/2024 10:00 AM <DIR> logins.json\n0 File(s) 0 bytes",
+	}
+	summary := summarizeCredentialHarvest(sections)
+	if summary.SAMBackupPresent || summary.BrowserStores.Chrome || summary.BrowserStores.Edge || summary.BrowserStores.Firefox || len(summary.ActionableFindings) != 0 {
+		t.Fatalf("non-file output manufactured credential findings: %#v", summary)
 	}
 }
 
@@ -271,7 +391,7 @@ func TestPlaybookSummariesRetainPositiveEvidence(t *testing.T) {
 	t.Run("privesc", func(t *testing.T) {
 		summary := summarizePrivesc(map[string]string{
 			"current_user":                 "SeImpersonatePrivilege Enabled\nSeAssignPrimaryTokenPrivilege Enabled",
-			"groups":                       "BUILTIN\\Administrators S-1-5-32-544",
+			"groups":                       "BUILTIN\\Administrators S-1-5-32-544 Enabled group",
 			"uac_status":                   "EnableLUA REG_DWORD 0x1",
 			"always_install_elevated_hklm": "AlwaysInstallElevated REG_DWORD 0x1",
 			"always_install_elevated_hkcu": "AlwaysInstallElevated REG_DWORD 0x1",

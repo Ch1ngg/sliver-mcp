@@ -341,6 +341,25 @@ func countUnquotedServices(text string) int {
 	return count
 }
 
+func hasEnabledAdministratorsGroup(groups string) bool {
+	for _, line := range strings.Split(groups, "\n") {
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "group used for deny only") || strings.Contains(lower, "disabled") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		groupName := strings.ToLower(strings.Trim(fields[0], `"`))
+		isAdministrators := strings.Contains(line, "S-1-5-32-544") || groupName == "administrators" || strings.HasSuffix(groupName, `\administrators`)
+		if isAdministrators && strings.Contains(lower, "enabled") {
+			return true
+		}
+	}
+	return false
+}
+
 func summarizePrivesc(sections map[string]string) privescSummary {
 	privileges := validPlaybookSection(sections, "current_user")
 	groups := validPlaybookSection(sections, "groups")
@@ -367,7 +386,7 @@ func summarizePrivesc(sections map[string]string) privescSummary {
 	if unquotedCount > 0 {
 		vectors = append(vectors, fmt.Sprintf("%d potential unquoted service path(s)", unquotedCount))
 	}
-	isAdmin := strings.Contains(groups, "S-1-5-32-544") || strings.Contains(strings.ToLower(groups), "administrator")
+	isAdmin := hasEnabledAdministratorsGroup(groups)
 	nextSteps := vectors
 	if isAdmin {
 		nextSteps = []string{"Already admin - focus on credential access and persistence."}
@@ -406,19 +425,21 @@ type credentialHarvestSummary struct {
 	RecommendedNextSteps []string                `json:"recommended_next_steps"`
 }
 
+var windowsFileRecordPattern = regexp.MustCompile(`(?i)^\s*\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s+[AP]M)?\s+[0-9][0-9,]*\s+(.+?)\s*$`)
+
 func directoryListsFile(text, filename string) bool {
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 		lower := strings.ToLower(trimmed)
-		if trimmed == "" || strings.HasPrefix(lower, "(error:") || strings.HasPrefix(lower, "directory of") ||
-			strings.Contains(lower, "file not found") || strings.Contains(lower, "cannot find") || strings.Contains(lower, "no files") {
+		if trimmed == "" || strings.Contains(strings.ToUpper(trimmed), "<DIR>") ||
+			strings.HasPrefix(lower, "volume ") || strings.HasPrefix(lower, "directory of") ||
+			strings.HasPrefix(lower, "(error:") || strings.Contains(lower, "file not found") ||
+			strings.Contains(lower, "cannot find") || strings.Contains(lower, "no files") ||
+			strings.Contains(lower, "file(s)") || strings.Contains(lower, "dir(s)") {
 			continue
 		}
-		if strings.EqualFold(trimmed, filename) || strings.HasSuffix(lower, " "+strings.ToLower(filename)) {
-			return true
-		}
-		fields := strings.Fields(trimmed)
-		if len(fields) > 1 && strings.EqualFold(fields[len(fields)-1], filename) {
+		match := windowsFileRecordPattern.FindStringSubmatch(trimmed)
+		if len(match) == 2 && strings.EqualFold(match[1], filename) {
 			return true
 		}
 	}

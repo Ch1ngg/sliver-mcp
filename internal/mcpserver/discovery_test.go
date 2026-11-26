@@ -34,8 +34,10 @@ type workflowRPC struct {
 	downloadErrs     map[string]error
 	downloadReqs     []*sliverpb.DownloadReq
 
-	psResult *sliverpb.Ps
-	psErr    error
+	psResult      *sliverpb.Ps
+	psErr         error
+	psReqs        []*sliverpb.PsReq
+	psNilResponse bool
 
 	rmReqs           []*sliverpb.RmReq
 	rmErrs           map[string]error
@@ -96,9 +98,13 @@ func (f *workflowRPC) Download(_ context.Context, req *sliverpb.DownloadReq, _ .
 	return &sliverpb.Download{Response: &commonpb.Response{}}, nil
 }
 
-func (f *workflowRPC) Ps(context.Context, *sliverpb.PsReq, ...grpc.CallOption) (*sliverpb.Ps, error) {
+func (f *workflowRPC) Ps(_ context.Context, req *sliverpb.PsReq, _ ...grpc.CallOption) (*sliverpb.Ps, error) {
+	f.psReqs = append(f.psReqs, req)
 	if f.psErr != nil {
 		return nil, f.psErr
+	}
+	if f.psNilResponse {
+		return nil, nil
 	}
 	if f.psResult != nil {
 		return f.psResult, nil
