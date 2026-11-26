@@ -135,7 +135,7 @@ func decodeInventoryResult(t *testing.T, result *mcp.CallToolResult) map[string]
 	return value
 }
 
-func TestConnectionRegistersTasksTwoAndThreeTools(t *testing.T) {
+func TestConnectionRegistersCoreTools(t *testing.T) {
 	backend := &inventoryBackend{rpc: &inventoryRPC{}}
 	client := connectInventoryClient(t, backend, nil)
 	tools, err := client.ListTools(context.Background(), nil)
@@ -161,6 +161,10 @@ func TestConnectionRegistersTasksTwoAndThreeTools(t *testing.T) {
 		"sliver_registry_read", "sliver_registry_write", "sliver_registry_create_key",
 		"sliver_start_service", "sliver_stop_service", "sliver_remove_service",
 		"sliver_get_env", "sliver_set_env", "sliver_website_add", "sliver_websites",
+		"sliver_state_add_target", "sliver_state_targets", "sliver_state_auto_discover",
+		"sliver_state_add_cred", "sliver_state_creds", "sliver_state_add_finding",
+		"sliver_state_findings", "sliver_state_log_access", "sliver_state_summary",
+		"sliver_state_export", "sliver_state_add_pivot",
 	}
 	if len(names) != len(want) {
 		t.Fatalf("registered tools = %v, want exactly %d core tools", names, len(want))

@@ -66,6 +66,7 @@ func New(options Options) *Service {
 	service.registerRegistryTools()
 	service.registerServiceTools()
 	service.registerWebsiteTools()
+	service.registerStateTools()
 	return service
 }
 

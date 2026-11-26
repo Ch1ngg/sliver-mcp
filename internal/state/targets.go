@@ -8,15 +8,15 @@ import (
 
 // Target is the engagement metadata associated with one host.
 type Target struct {
-	ID          int64
-	Hostname    string
-	IP          string
-	OS          string
-	Domain      string
-	AccessLevel string
-	Notes       string
-	CreatedAt   string
-	UpdatedAt   string
+	ID          int64  `json:"id"`
+	Hostname    string `json:"hostname"`
+	IP          string `json:"ip"`
+	OS          string `json:"os"`
+	Domain      string `json:"domain"`
+	AccessLevel string `json:"access_level"`
+	Notes       string `json:"notes"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
 }
 
 // TargetUpdate describes the result of an idempotent hostname upsert.
@@ -27,23 +27,39 @@ type TargetUpdate struct {
 	Reason   string
 }
 
-// UpsertTarget inserts a new hostname or updates its current metadata. Empty
-// IP, OS, and domain values preserve the existing values, matching the
-// engagement-state behavior of the reference server.
-func (s *Store) UpsertTarget(ctx context.Context, target Target) (TargetUpdate, error) {
+type queryer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func upsertTarget(ctx context.Context, db queryer, target Target, preserveMetadata bool) (TargetUpdate, error) {
 	if target.Hostname == "" {
 		return TargetUpdate{Action: "skipped", Reason: "empty hostname"}, nil
 	}
 	var existingID int64
-	err := s.db.QueryRowContext(ctx, "SELECT id FROM targets WHERE hostname = ?", target.Hostname).Scan(&existingID)
+	err := db.QueryRowContext(ctx, "SELECT id FROM targets WHERE hostname = ?", target.Hostname).Scan(&existingID)
 	switch {
 	case err == nil:
-		if _, err := s.db.ExecContext(ctx, `UPDATE targets
-			SET ip = COALESCE(NULLIF(?, ''), ip),
-			    os = COALESCE(NULLIF(?, ''), os),
-			    domain = COALESCE(NULLIF(?, ''), domain),
-			    access_level = ?, notes = ?, updated_at = datetime('now')
-			WHERE id = ?`, target.IP, target.OS, target.Domain, target.AccessLevel, target.Notes, existingID); err != nil {
+		ip, osName, domain := target.IP, target.OS, target.Domain
+		if preserveMetadata {
+			var current Target
+			if err := db.QueryRowContext(ctx, "SELECT ip, os, domain FROM targets WHERE id = ?", existingID).Scan(&current.IP, &current.OS, &current.Domain); err != nil {
+				return TargetUpdate{}, fmt.Errorf("read target %q metadata: %w", target.Hostname, err)
+			}
+			if ip == "" {
+				ip = current.IP
+			}
+			if osName == "" {
+				osName = current.OS
+			}
+			if domain == "" {
+				domain = current.Domain
+			}
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE targets
+			SET ip = ?, os = ?, domain = ?, access_level = ?, notes = ?, updated_at = datetime('now')
+			WHERE id = ?`, ip, osName, domain, target.AccessLevel, target.Notes, existingID); err != nil {
 			return TargetUpdate{}, fmt.Errorf("update target %q: %w", target.Hostname, err)
 		}
 		return TargetUpdate{Action: "updated", TargetID: existingID, Hostname: target.Hostname}, nil
@@ -51,7 +67,7 @@ func (s *Store) UpsertTarget(ctx context.Context, target Target) (TargetUpdate, 
 		return TargetUpdate{}, fmt.Errorf("look up target %q: %w", target.Hostname, err)
 	}
 
-	result, err := s.db.ExecContext(ctx, `INSERT INTO targets
+	result, err := db.ExecContext(ctx, `INSERT INTO targets
 		(hostname, ip, os, domain, access_level, notes) VALUES (?, ?, ?, ?, ?, ?)`,
 		target.Hostname, target.IP, target.OS, target.Domain, target.AccessLevel, target.Notes)
 	if err != nil {
@@ -62,6 +78,70 @@ func (s *Store) UpsertTarget(ctx context.Context, target Target) (TargetUpdate, 
 		return TargetUpdate{}, fmt.Errorf("read inserted target ID: %w", err)
 	}
 	return TargetUpdate{Action: "added", TargetID: id, Hostname: target.Hostname}, nil
+}
+
+// AddTarget inserts or updates a target using public tool semantics: empty IP,
+// OS, and domain values deliberately overwrite existing metadata.
+func (s *Store) AddTarget(ctx context.Context, target Target) (TargetUpdate, error) {
+	return upsertTarget(ctx, s.db, target, false)
+}
+
+// UpsertTarget inserts or updates a target using automatic-discovery
+// semantics: empty IP, OS, and domain values preserve existing metadata.
+func (s *Store) UpsertTarget(ctx context.Context, target Target) (TargetUpdate, error) {
+	return upsertTarget(ctx, s.db, target, true)
+}
+
+func listTargets(ctx context.Context, db queryer) ([]Target, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, hostname, ip, os, domain,
+		access_level, notes, created_at, updated_at FROM targets ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("list targets: %w", err)
+	}
+	defer rows.Close()
+	targets := make([]Target, 0)
+	for rows.Next() {
+		var target Target
+		if err := rows.Scan(&target.ID, &target.Hostname, &target.IP, &target.OS, &target.Domain,
+			&target.AccessLevel, &target.Notes, &target.CreatedAt, &target.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan target: %w", err)
+		}
+		targets = append(targets, target)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate targets: %w", err)
+	}
+	return targets, nil
+}
+
+// ListTargets returns every target in stable ID order.
+func (s *Store) ListTargets(ctx context.Context) ([]Target, error) {
+	return listTargets(ctx, s.db)
+}
+
+// RegisterSessionTarget atomically upserts automatic session metadata and its
+// access event. A failed access insert also rolls back the target write.
+func (s *Store) RegisterSessionTarget(ctx context.Context, target Target, sessionID, method, status string) (TargetUpdate, int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return TargetUpdate{}, 0, fmt.Errorf("begin session target transaction: %w", err)
+	}
+	defer tx.Rollback()
+	update, err := upsertTarget(ctx, tx, target, true)
+	if err != nil {
+		return TargetUpdate{}, 0, err
+	}
+	var accessID int64
+	if (update.Action == "added" || update.Action == "updated") && target.Hostname != "" {
+		accessID, err = logAccess(ctx, tx, sessionID, target.Hostname, method, status)
+		if err != nil {
+			return TargetUpdate{}, 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return TargetUpdate{}, 0, fmt.Errorf("commit session target transaction: %w", err)
+	}
+	return update, accessID, nil
 }
 
 // LookupTargetByHostname returns nil when no target has this exact hostname.
@@ -78,31 +158,4 @@ func (s *Store) LookupTargetByHostname(ctx context.Context, hostname string) (*T
 		return nil, fmt.Errorf("look up target %q: %w", hostname, err)
 	}
 	return &target, nil
-}
-
-// LogAccess records a session access event and links it to targetHostname when
-// that target is registered. The returned ID identifies the access_log row.
-func (s *Store) LogAccess(ctx context.Context, sessionID, targetHostname, method, status string) (int64, error) {
-	var targetID any
-	if targetHostname != "" {
-		var id int64
-		err := s.db.QueryRowContext(ctx, "SELECT id FROM targets WHERE hostname = ?", targetHostname).Scan(&id)
-		if err != nil && err != sql.ErrNoRows {
-			return 0, fmt.Errorf("look up access target %q: %w", targetHostname, err)
-		}
-		if err == nil {
-			targetID = id
-		}
-	}
-	result, err := s.db.ExecContext(ctx,
-		"INSERT INTO access_log (session_id, target_id, method, status) VALUES (?, ?, ?, ?)",
-		sessionID, targetID, method, status)
-	if err != nil {
-		return 0, fmt.Errorf("insert access log: %w", err)
-	}
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("read inserted access log ID: %w", err)
-	}
-	return id, nil
 }

@@ -180,7 +180,7 @@ func (s *Service) getSessions(ctx context.Context) (*clientpb.Sessions, error) {
 	return sessions, err
 }
 
-func (s *Service) registerSessionTarget(ctx context.Context, session *clientpb.Session) sessionRegistration {
+func (s *Service) registerSessionTarget(ctx context.Context, session *clientpb.Session, method string) sessionRegistration {
 	registration := sessionRegistration{SessionID: session.ID}
 	if s.state == nil {
 		registration.Action = "error"
@@ -196,11 +196,11 @@ func (s *Service) registerSessionTarget(ctx context.Context, session *clientpb.S
 	if len(sessionID) > 8 {
 		sessionID = sessionID[:8]
 	}
-	update, err := s.state.UpsertTarget(ctx, state.Target{
+	update, accessLogID, err := s.state.RegisterSessionTarget(ctx, state.Target{
 		Hostname: hostname, IP: remoteIP(session.RemoteAddress), OS: osName,
 		AccessLevel: inferAccessLevel(session.Username),
 		Notes:       fmt.Sprintf("Auto-registered from session %s", sessionID),
-	})
+	}, session.ID, method, "active")
 	if err != nil {
 		registration.Action = "error"
 		registration.Message = err.Error()
@@ -210,12 +210,7 @@ func (s *Service) registerSessionTarget(ctx context.Context, session *clientpb.S
 	registration.TargetID = update.TargetID
 	registration.Hostname = update.Hostname
 	registration.Reason = update.Reason
-	if (update.Action == "added" || update.Action == "updated") && hostname != "" {
-		registration.AccessLogID, err = s.state.LogAccess(ctx, session.ID, hostname, "session_discovered", "active")
-		if err != nil {
-			return sessionRegistration{Action: "error", SessionID: session.ID, Message: err.Error()}
-		}
-	}
+	registration.AccessLogID = accessLogID
 	return registration
 }
 
@@ -230,7 +225,7 @@ func (s *Service) sessions(ctx context.Context, _ *mcp.CallToolRequest, input se
 	for _, session := range inventory.Sessions {
 		rows = append(rows, sessionObject(session))
 		if autoRegister {
-			registrations = append(registrations, s.registerSessionTarget(ctx, session))
+			registrations = append(registrations, s.registerSessionTarget(ctx, session, "session_discovered"))
 		}
 	}
 	output := sessionsOutput{
