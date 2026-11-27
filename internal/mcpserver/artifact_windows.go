@@ -7,86 +7,199 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// secureWindowsDirectoryParts walks the supplied components. An existing
-// reparse point is rejected before descending; missing directories are created
-// only after their already-walked parent has passed the same checks.
-func secureWindowsDirectoryParts(workDir string, parts []string) error {
-	current := workDir
-	for _, part := range parts {
-		if part == "" || part == "." || part == ".." {
-			return fmt.Errorf("invalid output path component")
-		}
-		current = filepath.Join(current, part)
-		pathPointer, err := windows.UTF16PtrFromString(current)
-		if err != nil {
-			return fmt.Errorf("encode output directory: %w", err)
-		}
-		attributes, err := windows.GetFileAttributes(pathPointer)
-		if os.IsNotExist(err) {
-			if err := os.Mkdir(current, 0o700); err != nil {
-				return fmt.Errorf("create output directory: %w", err)
-			}
-			attributes, err = windows.GetFileAttributes(pathPointer)
-		}
-		if err != nil {
-			return fmt.Errorf("inspect output directory: %w", err)
-		}
-		if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-			return fmt.Errorf("output directory must not be a reparse point or symlink")
-		}
-		if attributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
-			return fmt.Errorf("output path component is not a directory")
-		}
+const (
+	windowsFileAddFile             = 0x00000002
+	windowsFileAddSubdirectory     = 0x00000004
+	windowsArtifactDirectoryAccess = windows.FILE_LIST_DIRECTORY |
+		windowsFileAddFile | windowsFileAddSubdirectory |
+		windows.FILE_READ_ATTRIBUTES | windows.FILE_WRITE_ATTRIBUTES |
+		windows.FILE_TRAVERSE | windows.SYNCHRONIZE
+)
+
+// Do not share delete/rename access. While a parent handle is open, another
+// local process cannot replace that directory with a junction or symlink.
+const windowsArtifactShare = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE
+
+func validateWindowsArtifactHandle(handle windows.Handle, directory bool) error {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return fmt.Errorf("inspect open output handle: %w", err)
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("output path must not contain a reparse point or symlink")
+	}
+	isDirectory := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+	if isDirectory != directory {
+		return fmt.Errorf("output path component has the wrong file type")
 	}
 	return nil
 }
 
-func secureWindowsDirectory(workDir, rel string) error {
-	parts := strings.Split(rel, string(filepath.Separator))
-	return secureWindowsDirectoryParts(workDir, parts[:len(parts)-1])
+func openWindowsArtifactRoot(workDir string) (windows.Handle, error) {
+	path, err := windows.UTF16PtrFromString(workDir)
+	if err != nil {
+		return 0, fmt.Errorf("encode work directory: %w", err)
+	}
+	handle, err := windows.CreateFile(path, windowsArtifactDirectoryAccess,
+		windowsArtifactShare, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return 0, fmt.Errorf("open work directory: %w", err)
+	}
+	if err := validateWindowsArtifactHandle(handle, true); err != nil {
+		_ = windows.Close(handle)
+		return 0, err
+	}
+	return handle, nil
+}
+
+// ntCreateArtifactRelative opens exactly one component relative to an already
+// validated parent handle. OBJ_DONT_REPARSE applies to this lookup; the caller
+// additionally checks the returned handle's attributes before using it.
+func ntCreateArtifactRelative(parent windows.Handle, name string, access, disposition, attributes, options uint32) (windows.Handle, error) {
+	objectName, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return 0, fmt.Errorf("encode relative output component: %w", err)
+	}
+	objectAttributes := windows.OBJECT_ATTRIBUTES{
+		Length:        uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})),
+		RootDirectory: parent,
+		ObjectName:    objectName,
+		Attributes:    windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE,
+	}
+	var ioStatus windows.IO_STATUS_BLOCK
+	var handle windows.Handle
+	if err := windows.NtCreateFile(&handle, access, &objectAttributes, &ioStatus, nil,
+		attributes, windowsArtifactShare, disposition, options, 0, 0); err != nil {
+		return 0, err
+	}
+	return handle, nil
+}
+
+// secureOpenWindowsArtifactDirectories returns owned root and current handles.
+// Every descent and directory creation is relative to the previous directory
+// handle, so replacing an earlier path component cannot redirect later opens.
+func secureOpenWindowsArtifactDirectories(workDir string, parts []string) (current, root windows.Handle, err error) {
+	root, err = openWindowsArtifactRoot(workDir)
+	if err != nil {
+		return 0, 0, err
+	}
+	current = root
+	closeOnError := func() {
+		if current != root {
+			_ = windows.Close(current)
+		}
+		_ = windows.Close(root)
+	}
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			closeOnError()
+			return 0, 0, fmt.Errorf("invalid output path component")
+		}
+		next, openErr := ntCreateArtifactRelative(current, part, windowsArtifactDirectoryAccess,
+			windows.FILE_OPEN_IF, windows.FILE_ATTRIBUTE_NORMAL,
+			windows.FILE_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT)
+		if openErr != nil {
+			closeOnError()
+			return 0, 0, fmt.Errorf("open or create output directory relative to parent: %w", openErr)
+		}
+		if validateErr := validateWindowsArtifactHandle(next, true); validateErr != nil {
+			_ = windows.Close(next)
+			closeOnError()
+			return 0, 0, validateErr
+		}
+		if current != root {
+			_ = windows.Close(current)
+		}
+		current = next
+	}
+	return current, root, nil
 }
 
 func securePrepareArtifactDirectory(workDir, rel string) (string, error) {
 	parts := strings.Split(rel, string(filepath.Separator))
-	if err := secureWindowsDirectoryParts(workDir, parts); err != nil {
+	current, root, err := secureOpenWindowsArtifactDirectories(workDir, parts)
+	if err != nil {
 		return "", err
 	}
+	defer func() {
+		if current != 0 {
+			_ = windows.Close(current)
+		}
+		if root != 0 && root != current {
+			_ = windows.Close(root)
+		}
+	}()
+
 	path := filepath.Join(workDir, rel)
-	if err := os.Chmod(path, 0o700); err != nil {
+	file := os.NewFile(uintptr(current), path)
+	if file == nil {
+		return "", fmt.Errorf("wrap output directory handle")
+	}
+	// Transfer the current handle to os.File so Chmod cannot race a path swap.
+	if root == current {
+		root = 0
+	}
+	current = 0
+	if err := file.Chmod(0o700); err != nil {
+		_ = file.Close()
 		return "", fmt.Errorf("secure output directory permissions: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return "", fmt.Errorf("close output directory: %w", err)
 	}
 	return path, nil
 }
 
-// secureWriteArtifact rejects reparse points while walking and creating each
-// parent. Windows lacks openat, so path replacement by a concurrently acting
-// local attacker remains a TOCTOU limitation; no directory is created before
-// its parent has been validated. Final creation never follows a reparse point.
+// secureWriteArtifact opens the final file relative to its validated parent
+// directory handle. No operation after the root open resolves a full path.
 func secureWriteArtifact(workDir, rel string, data []byte) (string, error) {
-	path := filepath.Join(workDir, rel)
-	if err := secureWindowsDirectory(workDir, rel); err != nil {
+	parts := strings.Split(rel, string(filepath.Separator))
+	if len(parts) == 0 {
+		return "", fmt.Errorf("invalid output path component")
+	}
+	name := parts[len(parts)-1]
+	if name == "" || name == "." || name == ".." {
+		return "", fmt.Errorf("invalid output path component")
+	}
+	current, root, err := secureOpenWindowsArtifactDirectories(workDir, parts[:len(parts)-1])
+	if err != nil {
 		return "", err
 	}
-	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("output file must not be a symlink")
-	} else if err != nil && !os.IsNotExist(err) {
-		return "", fmt.Errorf("inspect output file: %w", err)
-	}
-	name, err := windows.UTF16PtrFromString(path)
+	defer func() {
+		if current != root {
+			_ = windows.Close(current)
+		}
+		_ = windows.Close(root)
+	}()
+
+	handle, err := ntCreateArtifactRelative(current, name, windows.GENERIC_WRITE|windows.SYNCHRONIZE,
+		windows.FILE_OPEN_IF, windows.FILE_ATTRIBUTE_NORMAL,
+		windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT)
 	if err != nil {
-		return "", fmt.Errorf("encode output path: %w", err)
+		return "", fmt.Errorf("create output file relative to parent without following reparse points: %w", err)
 	}
-	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.CREATE_ALWAYS,
-		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		return "", fmt.Errorf("create output file without following symlinks: %w", err)
+	if err := validateWindowsArtifactHandle(handle, false); err != nil {
+		_ = windows.Close(handle)
+		return "", err
 	}
+	// FILE_OPEN_IF does not truncate an existing file. Truncate only after the
+	// returned handle has passed the reparse-point and file-type checks.
+	if err := windows.SetEndOfFile(handle); err != nil {
+		_ = windows.Close(handle)
+		return "", fmt.Errorf("truncate output file: %w", err)
+	}
+	path := filepath.Join(workDir, rel)
 	file := os.NewFile(uintptr(handle), path)
+	if file == nil {
+		_ = windows.Close(handle)
+		return "", fmt.Errorf("wrap output file handle")
+	}
 	if err := file.Chmod(0o600); err != nil {
 		_ = file.Close()
 		return "", fmt.Errorf("secure output file: %w", err)

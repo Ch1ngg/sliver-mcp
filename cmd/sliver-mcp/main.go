@@ -188,13 +188,36 @@ func serveHTTP(ctx context.Context, listener net.Listener, server *mcp.Server, h
 	return serveHTTPWithShutdownTimeout(ctx, listener, server, handler, stderr, httpShutdownTimeout)
 }
 
-func serveHTTPWithShutdownTimeout(ctx context.Context, listener net.Listener, server *mcp.Server, handler http.Handler, stderr io.Writer, shutdownTimeout time.Duration) error {
-	var handlers sync.WaitGroup
-	trackedHandler := http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		handlers.Add(1)
-		defer handlers.Done()
+type httpHandlerTracker struct {
+	admission    sync.Mutex
+	handlers     sync.WaitGroup
+	shuttingDown bool
+}
+
+func (t *httpHandlerTracker) wrap(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		t.admission.Lock()
+		if t.shuttingDown {
+			t.admission.Unlock()
+			http.Error(response, "server is shutting down", http.StatusServiceUnavailable)
+			return
+		}
+		t.handlers.Add(1)
+		t.admission.Unlock()
+		defer t.handlers.Done()
 		handler.ServeHTTP(response, request)
 	})
+}
+
+func (t *httpHandlerTracker) closeAdmission() {
+	t.admission.Lock()
+	t.shuttingDown = true
+	t.admission.Unlock()
+}
+
+func serveHTTPWithShutdownTimeout(ctx context.Context, listener net.Listener, server *mcp.Server, handler http.Handler, stderr io.Writer, shutdownTimeout time.Duration) error {
+	tracker := &httpHandlerTracker{}
+	trackedHandler := tracker.wrap(handler)
 	httpServer := &http.Server{
 		Handler:           trackedHandler,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -207,7 +230,7 @@ func serveHTTPWithShutdownTimeout(ctx context.Context, listener net.Listener, se
 	}
 	httpServer.RegisterOnShutdown(closeSessions)
 	defer func() {
-		handlers.Wait()
+		tracker.handlers.Wait()
 		closeSessions()
 	}()
 
@@ -215,6 +238,7 @@ func serveHTTPWithShutdownTimeout(ctx context.Context, listener net.Listener, se
 	go func() { served <- httpServer.Serve(listener) }()
 	select {
 	case err := <-served:
+		tracker.closeAdmission()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
@@ -222,6 +246,9 @@ func serveHTTPWithShutdownTimeout(ctx context.Context, listener net.Listener, se
 	case <-ctx.Done():
 	}
 
+	// Closing admission and every handler Add use the same mutex. Once this
+	// returns, a late request can only receive 503; it cannot Add behind Wait.
+	tracker.closeAdmission()
 	shutdownContext, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	shutdownErr := httpServer.Shutdown(shutdownContext)
@@ -232,7 +259,7 @@ func serveHTTPWithShutdownTimeout(ctx context.Context, listener net.Listener, se
 	// returning while a handler is stuck would let Service.Close destroy its
 	// backend. Once every handler has exited, no initialize can register a
 	// session behind the final sweep.
-	handlers.Wait()
+	tracker.handlers.Wait()
 	closeSessions()
 	serveErr := <-served
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {

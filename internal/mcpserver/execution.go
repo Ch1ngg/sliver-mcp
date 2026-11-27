@@ -251,9 +251,8 @@ func (s *Service) execute(ctx context.Context, _ *mcp.CallToolRequest, input exe
 }
 
 func (s *Service) executeAssembly(ctx context.Context, _ *mcp.CallToolRequest, input executeAssemblyInput) (*mcp.CallToolResult, any, error) {
-	warning, blocked := s.opsecPreflight(ctx, input.SessionID, "sliver_execute_assembly")
-	if blocked != nil {
-		return blocked, nil, nil
+	if err := validateRequired(input.SessionID, "session_id"); err != nil {
+		return errorResult(err), nil, nil
 	}
 	data, failure := readLocalBinary(input.AssemblyPath, "assembly_path")
 	if failure != nil {
@@ -262,6 +261,10 @@ func (s *Service) executeAssembly(ctx context.Context, _ *mcp.CallToolRequest, i
 	args, err := splitArguments(input.Args)
 	if err != nil {
 		return errorResult(err), nil, nil
+	}
+	warning, blocked := s.opsecPreflight(ctx, input.SessionID, "sliver_execute_assembly")
+	if blocked != nil {
+		return blocked, nil, nil
 	}
 	var result *sliverpb.ExecuteAssembly
 	rpcErr := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
@@ -286,13 +289,16 @@ func (s *Service) executeAssembly(ctx context.Context, _ *mcp.CallToolRequest, i
 }
 
 func (s *Service) executeShellcode(ctx context.Context, _ *mcp.CallToolRequest, input executeShellcodeInput) (*mcp.CallToolResult, any, error) {
-	warning, blocked := s.opsecPreflight(ctx, input.SessionID, "sliver_execute_shellcode")
-	if blocked != nil {
-		return blocked, nil, nil
+	if err := validateRequired(input.SessionID, "session_id"); err != nil {
+		return errorResult(err), nil, nil
 	}
 	data, failure := readLocalBinary(input.ShellcodePath, "shellcode_path")
 	if failure != nil {
 		return failure, nil, nil
+	}
+	warning, blocked := s.opsecPreflight(ctx, input.SessionID, "sliver_execute_shellcode")
+	if blocked != nil {
+		return blocked, nil, nil
 	}
 	var result *sliverpb.Task
 	rpcErr := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
@@ -322,9 +328,8 @@ func (s *Service) executeShellcode(ctx context.Context, _ *mcp.CallToolRequest, 
 }
 
 func (s *Service) sideload(ctx context.Context, _ *mcp.CallToolRequest, input sideloadInput) (*mcp.CallToolResult, any, error) {
-	warning, blocked := s.opsecPreflight(ctx, input.SessionID, "sliver_sideload")
-	if blocked != nil {
-		return blocked, nil, nil
+	if err := validateRequired(input.SessionID, "session_id"); err != nil {
+		return errorResult(err), nil, nil
 	}
 	data, failure := readLocalBinary(input.DLLPath, "dll_path")
 	if failure != nil {
@@ -333,6 +338,10 @@ func (s *Service) sideload(ctx context.Context, _ *mcp.CallToolRequest, input si
 	args, err := splitArguments(input.Args)
 	if err != nil {
 		return errorResult(err), nil, nil
+	}
+	warning, blocked := s.opsecPreflight(ctx, input.SessionID, "sliver_sideload")
+	if blocked != nil {
+		return blocked, nil, nil
 	}
 	var result *sliverpb.Sideload
 	rpcErr := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {

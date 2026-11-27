@@ -205,6 +205,56 @@ func TestStateConcurrentPublicAddTargetReturnsSameID(t *testing.T) {
 	}
 }
 
+func TestStateConcurrentAutomaticTargetsReturnSameID(t *testing.T) {
+	barrier := newTargetInsertBarrier()
+	store := openTargetRaceStore(t, barrier)
+	ctx := context.Background()
+	firstResults := make(chan targetCallResult, 1)
+	go func() {
+		update, err := store.UpsertTarget(ctx, Target{Hostname: "shared", IP: "192.0.2.10", AccessLevel: "user", Notes: "first"})
+		firstResults <- targetCallResult{update: update, err: err}
+	}()
+
+	var first *targetCallResult
+	select {
+	case <-barrier.arrived:
+		// The first old non-transactional writer is paused before INSERT.
+	case result := <-firstResults:
+		first = &result
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out starting first automatic target write")
+	}
+	secondResults := make(chan targetCallResult, 1)
+	go func() {
+		update, err := store.UpsertTarget(ctx, Target{Hostname: "shared", OS: "windows", AccessLevel: "system", Notes: "second"})
+		secondResults <- targetCallResult{update: update, err: err}
+	}()
+	if first == nil {
+		select {
+		case <-barrier.arrived:
+			// Both old writers observed no row before either INSERT.
+		case result := <-secondResults:
+			t.Fatalf("second automatic writer completed before paused first: %#v", result)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out interleaving automatic target writes")
+		}
+		barrier.unblock()
+		result := waitTargetCall(t, firstResults)
+		first = &result
+	}
+	second := waitTargetCall(t, secondResults)
+	if first.err != nil || second.err != nil {
+		t.Fatalf("automatic target errors: first=%v second=%v", first.err, second.err)
+	}
+	if first.update.TargetID == 0 || first.update.TargetID != second.update.TargetID {
+		t.Fatalf("automatic target IDs = %d and %d, want one shared ID", first.update.TargetID, second.update.TargetID)
+	}
+	targets, err := store.ListTargets(ctx)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("automatic target rows = %#v, %v; want exactly one", targets, err)
+	}
+}
+
 func TestStateConcurrentPublicAndAutomaticTargetReturnsSameID(t *testing.T) {
 	barrier := newTargetInsertBarrier()
 	store := openTargetRaceStore(t, barrier)

@@ -80,15 +80,13 @@ func upsertTarget(ctx context.Context, db queryer, target Target, preserveMetada
 	return TargetUpdate{Action: "added", TargetID: id, Hostname: target.Hostname}, nil
 }
 
-// AddTarget inserts or updates a target using public tool semantics: empty IP,
-// OS, and domain values deliberately overwrite existing metadata.
-func (s *Store) AddTarget(ctx context.Context, target Target) (TargetUpdate, error) {
+func (s *Store) updateTarget(ctx context.Context, target Target, preserveMetadata bool) (TargetUpdate, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return TargetUpdate{}, fmt.Errorf("begin target transaction: %w", err)
 	}
 	defer tx.Rollback()
-	update, err := upsertTarget(ctx, tx, target, false)
+	update, err := upsertTarget(ctx, tx, target, preserveMetadata)
 	if err != nil {
 		return TargetUpdate{}, err
 	}
@@ -98,10 +96,16 @@ func (s *Store) AddTarget(ctx context.Context, target Target) (TargetUpdate, err
 	return update, nil
 }
 
+// AddTarget inserts or updates a target using public tool semantics: empty IP,
+// OS, and domain values deliberately overwrite existing metadata.
+func (s *Store) AddTarget(ctx context.Context, target Target) (TargetUpdate, error) {
+	return s.updateTarget(ctx, target, false)
+}
+
 // UpsertTarget inserts or updates a target using automatic-discovery
 // semantics: empty IP, OS, and domain values preserve existing metadata.
 func (s *Store) UpsertTarget(ctx context.Context, target Target) (TargetUpdate, error) {
-	return upsertTarget(ctx, s.db, target, true)
+	return s.updateTarget(ctx, target, true)
 }
 
 func listTargets(ctx context.Context, db queryer) ([]Target, error) {

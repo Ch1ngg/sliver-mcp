@@ -409,6 +409,55 @@ func TestMigrateRejectsZeroPIDAndUnsuccessfulResult(t *testing.T) {
 	}
 }
 
+func TestBinaryExecutionValidatesLocalFilesBeforeOPSEC(t *testing.T) {
+	for _, tool := range []struct {
+		name    string
+		pathKey string
+	}{
+		{name: "sliver_execute_assembly", pathKey: "assembly_path"},
+		{name: "sliver_execute_shellcode", pathKey: "shellcode_path"},
+		{name: "sliver_sideload", pathKey: "dll_path"},
+	} {
+		for _, test := range []struct {
+			name string
+			path string
+		}{{name: "empty", path: ""}, {name: "missing", path: filepath.Join(t.TempDir(), "missing.bin")}} {
+			t.Run(tool.name+"/"+test.name, func(t *testing.T) {
+				rpc := &executionRPC{processes: []*commonpb.Process{{Executable: "CSFalconService.exe"}}}
+				backend := &inventoryBackend{rpc: rpc}
+				client := connectInventoryClient(t, backend, nil)
+				t.Setenv("SLIVER_OPSEC_MODE", "block")
+				result := callInventoryTool(t, client, tool.name, map[string]any{"session_id": "s1", tool.pathKey: test.path})
+				if !result.IsError || !strings.Contains(resultText(t, result), tool.pathKey) || strings.Contains(resultText(t, result), "OPSEC BLOCKED") {
+					t.Fatalf("local path result = %q, want actual %s error before OPSEC", resultText(t, result), tool.pathKey)
+				}
+				if backend.doCalls != 0 {
+					t.Fatalf("invalid local path caused %d RPC calls", backend.doCalls)
+				}
+			})
+		}
+	}
+}
+
+func TestBinaryExecutionParsesArgumentsBeforeOPSEC(t *testing.T) {
+	for _, tool := range []struct {
+		name    string
+		pathKey string
+	}{{name: "sliver_execute_assembly", pathKey: "assembly_path"}, {name: "sliver_sideload", pathKey: "dll_path"}} {
+		t.Run(tool.name, func(t *testing.T) {
+			rpc := &executionRPC{processes: []*commonpb.Process{{Executable: "CSFalconService.exe"}}}
+			backend := &inventoryBackend{rpc: rpc}
+			client := connectInventoryClient(t, backend, nil)
+			t.Setenv("SLIVER_OPSEC_MODE", "block")
+			path := binaryFixture(t, "input.bin", []byte{1})
+			result := callInventoryTool(t, client, tool.name, map[string]any{"session_id": "s1", tool.pathKey: path, "args": `"unterminated`})
+			if !result.IsError || strings.Contains(resultText(t, result), "OPSEC BLOCKED") || backend.doCalls != 0 {
+				t.Fatalf("invalid args result/RPC calls = %q / %d", resultText(t, result), backend.doCalls)
+			}
+		})
+	}
+}
+
 func TestSilentOPSECStillRequiresSessionIDWithoutRPC(t *testing.T) {
 	rpc := &executionRPC{}
 	backend := &inventoryBackend{rpc: rpc}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -400,6 +401,66 @@ func TestHTTPServeFinalSweepClosesLateInitializingSession(t *testing.T) {
 	}
 	if err := service.Close(); err != nil {
 		t.Fatalf("close service: %v", err)
+	}
+}
+
+func TestHTTPServeForcedCloseRejectsAcceptedButUntrackedHandler(t *testing.T) {
+	tracker := &httpHandlerTracker{}
+	activeEntered := make(chan struct{})
+	releaseActive := make(chan struct{})
+	lateEntered := make(chan struct{})
+	var requestNumber atomic.Int32
+	handler := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		if requestNumber.Add(1) == 1 {
+			close(activeEntered)
+			<-releaseActive
+		} else {
+			close(lateEntered)
+		}
+		response.WriteHeader(http.StatusOK)
+	})
+	tracked := tracker.wrap(handler)
+
+	activeDone := make(chan struct{})
+	go func() {
+		tracked.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/active", nil))
+		close(activeDone)
+	}()
+	select {
+	case <-activeEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("active request did not enter handler")
+	}
+
+	// Shutdown closes admission before forced Close and the final Wait. This
+	// request represents one already accepted by net/http but not yet tracked.
+	tracker.closeAdmission()
+	waitDone := make(chan struct{})
+	go func() {
+		tracker.handlers.Wait()
+		close(waitDone)
+	}()
+	lateResponse := httptest.NewRecorder()
+	tracked.ServeHTTP(lateResponse, httptest.NewRequest(http.MethodGet, "/late", nil))
+	if lateResponse.Code != http.StatusServiceUnavailable {
+		t.Fatalf("late response status = %d, want 503", lateResponse.Code)
+	}
+	select {
+	case <-lateEntered:
+		t.Fatal("late request entered the application handler during shutdown")
+	default:
+	}
+
+	close(releaseActive)
+	select {
+	case <-waitDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler wait did not finish")
+	}
+	select {
+	case <-activeDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("active request did not finish")
 	}
 }
 

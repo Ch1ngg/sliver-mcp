@@ -45,11 +45,11 @@ type buildLoadersOutput struct {
 }
 
 type evasionPipelineInput struct {
-	C2URL       string `json:"c2_url" jsonschema:"Sliver C2 callback URL"`
-	CallbackIP  string `json:"callback_ip" jsonschema:"loader callback IPv4 or IPv6 address"`
-	HostLabel   string `json:"host_label,omitempty" jsonschema:"single safe output label; default target1"`
-	PayloadURL  string `json:"payload_url,omitempty" jsonschema:"optional HTTPS URL for payload.enc"`
-	EnablePatches bool `json:"enable_patches,omitempty" jsonschema:"enable optional loader patches"`
+	C2URL         string `json:"c2_url" jsonschema:"Sliver C2 callback URL"`
+	CallbackIP    string `json:"callback_ip" jsonschema:"loader callback IPv4 or IPv6 address"`
+	HostLabel     string `json:"host_label,omitempty" jsonschema:"single safe output label; default target1"`
+	PayloadURL    string `json:"payload_url,omitempty" jsonschema:"optional HTTPS URL for payload.enc"`
+	EnablePatches bool   `json:"enable_patches,omitempty" jsonschema:"enable optional loader patches"`
 }
 
 type evasionPipelineStep struct {
@@ -186,6 +186,9 @@ func (s *Service) buildLoaderArtifacts(ctx context.Context, input buildLoadersIn
 	if err := validateRequired(input.CallbackIP, "callback_ip"); err != nil {
 		return buildLoadersOutput{}, err
 	}
+	if err := evasion.ValidateLoaderConnection(input.CallbackIP, input.PayloadURL); err != nil {
+		return buildLoadersOutput{}, err
+	}
 	outputDir, relativeDir, err := s.evasionDirectory(input.OutputDir, "")
 	if err != nil {
 		return buildLoadersOutput{}, err
@@ -271,6 +274,9 @@ func (s *Service) evasionPipeline(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	if !hostLabelPattern.MatchString(input.HostLabel) || input.HostLabel == "." || input.HostLabel == ".." {
 		return errorResult(fmt.Errorf("host_label must be 1-64 safe filename characters")), nil, nil
+	}
+	if err := evasion.ValidateLoaderConnection(input.CallbackIP, input.PayloadURL); err != nil {
+		return errorResult(err), nil, nil
 	}
 	output := evasionPipelineOutput{HostLabel: input.HostLabel, Steps: make([]evasionPipelineStep, 0, 4)}
 	generated, err := s.generateArtifact(ctx, generateInput{

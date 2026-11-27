@@ -152,6 +152,40 @@ func TestEvasionPipelineCompletesWithTypedStages(t *testing.T) {
 	}
 }
 
+func TestEvasionPipelineValidatesLoaderConnectionBeforeGenerate(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		callbackIP string
+		payloadURL string
+		wantError  string
+	}{
+		{name: "invalid IP", callbackIP: "not-an-ip", wantError: "callback_ip"},
+		{name: "non HTTPS URL", callbackIP: "192.0.2.30", payloadURL: "http://example.test/payload.enc", wantError: "payload_url"},
+		{name: "relative URL", callbackIP: "192.0.2.30", payloadURL: "/payload.enc", wantError: "payload_url"},
+		{name: "missing URL host", callbackIP: "192.0.2.30", payloadURL: "https:///payload.enc", wantError: "payload_url"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rpc := &executionRPC{}
+			backend := &inventoryBackend{rpc: rpc}
+			builder := &fakeLoaderBuilder{}
+			service := evasionTestService(t, backend, builder)
+			result, _, err := service.evasionPipeline(context.Background(), nil, evasionPipelineInput{
+				C2URL: "https://192.0.2.30:443", CallbackIP: test.callbackIP, PayloadURL: test.payloadURL,
+			})
+			if err != nil || !result.IsError || !strings.Contains(resultText(t, result), test.wantError) {
+				t.Fatalf("validation result/error = %q / %v", resultText(t, result), err)
+			}
+			if backend.doCalls != 0 || rpc.generateReq != nil || len(builder.calls) != 0 {
+				t.Fatalf("invalid input caused side effects: RPC=%d generate=%#v builds=%d", backend.doCalls, rpc.generateReq, len(builder.calls))
+			}
+			entries, readErr := os.ReadDir(service.workDir)
+			if readErr != nil || len(entries) != 0 {
+				t.Fatalf("invalid input created artifacts: entries=%v error=%v", entries, readErr)
+			}
+		})
+	}
+}
+
 func TestEvasionPipelineStopsAtFirstFailedStage(t *testing.T) {
 	builder := &fakeLoaderBuilder{}
 	service := evasionTestService(t, &inventoryBackend{doErr: errors.New("generate unavailable")}, builder)
