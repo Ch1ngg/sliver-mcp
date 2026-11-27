@@ -15,7 +15,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -58,12 +57,21 @@ func parseCLI(args []string, getenv func(string) string, userHomeDir func() (str
 	flags.StringVar(&config.transport, "transport", "stdio", "MCP transport: stdio or http")
 	flags.StringVar(&config.config, "config", getenv("SLIVER_CONFIG"), "path to the Sliver operator config")
 	flags.StringVar(&config.listen, "listen", environmentDefault(getenv, "SLIVER_MCP_LISTEN", "127.0.0.1:8080"), "HTTP listen address")
-	flags.StringVar(&config.token, "token", getenv("SLIVER_MCP_TOKEN"), "HTTP authentication token")
+	flags.StringVar(&config.token, "token", "", "HTTP authentication token")
 	flags.StringVar(&config.stateDB, "state-db", environmentDefault(getenv, "SLIVER_STATE_DB", filepath.Join(defaultRoot, "engagement_state.db")), "engagement state SQLite path")
 	flags.StringVar(&config.workDir, "work-dir", environmentDefault(getenv, "SLIVER_WORK_DIR", filepath.Join(defaultRoot, "work")), "private artifact work directory")
 	flags.StringVar(&config.opsecMode, "opsec-mode", environmentDefault(getenv, "SLIVER_OPSEC_MODE", "warn"), "OPSEC mode: warn, block, or silent")
 	if err := flags.Parse(args); err != nil {
 		return cliConfig{}, err
+	}
+	tokenFlagSet := false
+	flags.Visit(func(current *flag.Flag) {
+		if current.Name == "token" {
+			tokenFlagSet = true
+		}
+	})
+	if !tokenFlagSet {
+		config.token = getenv("SLIVER_MCP_TOKEN")
 	}
 	if flags.NArg() != 0 {
 		return cliConfig{}, fmt.Errorf("unexpected positional arguments: %s", strings.Join(flags.Args(), " "))
@@ -181,13 +189,10 @@ func serveHTTP(ctx context.Context, listener net.Listener, server *mcp.Server, h
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          log.New(stderr, "sliver-mcp HTTP: ", log.LstdFlags),
 	}
-	var closeSessionsOnce sync.Once
 	closeSessions := func() {
-		closeSessionsOnce.Do(func() {
-			for session := range server.Sessions() {
-				_ = session.Close()
-			}
-		})
+		for session := range server.Sessions() {
+			_ = session.Close()
+		}
 	}
 	httpServer.RegisterOnShutdown(closeSessions)
 	defer closeSessions()
@@ -206,10 +211,13 @@ func serveHTTP(ctx context.Context, listener net.Listener, server *mcp.Server, h
 	shutdownContext, cancel := context.WithTimeout(context.Background(), httpShutdownTimeout)
 	defer cancel()
 	shutdownErr := httpServer.Shutdown(shutdownContext)
-	closeSessions()
 	if shutdownErr != nil {
 		shutdownErr = errors.Join(shutdownErr, httpServer.Close())
 	}
+	// RegisterOnShutdown terminates long-lived SSE streams early so Shutdown
+	// can finish. Sweep again afterward: an in-flight initialize may have
+	// registered a session after that early snapshot.
+	closeSessions()
 	serveErr := <-served
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 		shutdownErr = errors.Join(shutdownErr, serveErr)

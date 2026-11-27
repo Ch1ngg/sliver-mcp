@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"flag"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -13,6 +15,8 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,6 +94,49 @@ func TestCLIEnvironmentAndFlagPrecedence(t *testing.T) {
 	}
 	if strings.Contains(diagnostics.String(), "flag-token") || strings.Contains(diagnostics.String(), "environment-token") {
 		t.Fatalf("provided token was printed: %q", diagnostics.String())
+	}
+}
+
+func TestCLIHelpDoesNotRevealEnvironmentToken(t *testing.T) {
+	const secret = "help-must-not-print-this-environment-token"
+	if os.Getenv("SLIVER_MCP_HELP_HELPER") == "1" {
+		separator := 0
+		for i, argument := range os.Args {
+			if argument == "--" {
+				separator = i + 1
+				break
+			}
+		}
+		if separator == 0 {
+			os.Exit(2)
+		}
+		if err := run(context.Background(), os.Args[separator:], os.Getenv, os.UserHomeDir, os.Stderr); err != nil && !errors.Is(err, flag.ErrHelp) {
+			_, _ = os.Stderr.WriteString(err.Error() + "\n")
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	command := exec.Command(os.Args[0], "-test.run=^TestCLIHelpDoesNotRevealEnvironmentToken$", "--", "--help")
+	command.Env = append(os.Environ(),
+		"SLIVER_MCP_HELP_HELPER=1",
+		"SLIVER_CONFIG=operator.cfg",
+		"SLIVER_MCP_TOKEN="+secret,
+	)
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("run --help: %v; stdout = %q; stderr = %q", err, stdout.String(), stderr.String())
+	}
+	combined := stdout.String() + stderr.String()
+	if strings.Contains(combined, secret) {
+		t.Fatalf("--help leaked SLIVER_MCP_TOKEN: stdout = %q; stderr = %q", stdout.String(), stderr.String())
+	}
+	for _, defaultValue := range []string{"127.0.0.1:8080", "engagement_state.db", "work"} {
+		if !strings.Contains(combined, defaultValue) {
+			t.Errorf("--help omitted non-secret default %q: %q", defaultValue, combined)
+		}
 	}
 }
 
@@ -227,6 +274,133 @@ func (t cliAuthorizationTransport) RoundTrip(request *http.Request) (*http.Respo
 	clone.Header = request.Header.Clone()
 	clone.Header.Set("Authorization", t.token)
 	return http.DefaultTransport.RoundTrip(clone)
+}
+
+func countCLIServerSessions(server *mcp.Server) int {
+	count := 0
+	for range server.Sessions() {
+		count++
+	}
+	return count
+}
+
+func TestHTTPServeFinalSweepClosesLateInitializingSession(t *testing.T) {
+	backend := &cliTestBackend{}
+	service := mcpserver.New(mcpserver.Options{Backend: backend, WorkDir: t.TempDir()})
+	defer service.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseHandler := mcpserver.HTTPHandler(service.Server, "http-token")
+	gateNext := atomic.Bool{}
+	initializeEntered := make(chan struct{})
+	releaseInitialize := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(releaseInitialize) })
+	handler := http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if gateNext.CompareAndSwap(true, false) {
+			close(initializeEntered)
+			<-releaseInitialize
+		}
+		baseHandler.ServeHTTP(response, request)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan error, 1)
+	var diagnostics bytes.Buffer
+	go func() {
+		served <- serveHTTP(ctx, listener, service.Server, handler, &diagnostics)
+	}()
+	endpoint := "http://" + listener.Addr().String() + "/mcp"
+	httpClient := &http.Client{Transport: cliAuthorizationTransport{token: "http-token"}}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "early-shutdown-test", Version: "1.0.0"}, nil)
+	sentinel, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{
+		Endpoint:             endpoint,
+		HTTPClient:           httpClient,
+		DisableStandaloneSSE: true,
+		MaxRetries:           -1,
+	}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+	if err != nil {
+		t.Fatalf("connect sentinel client: %v", err)
+	}
+	defer sentinel.Close()
+	if got := countCLIServerSessions(service.Server); got != 1 {
+		t.Fatalf("sessions before shutdown = %d, want sentinel session", got)
+	}
+
+	gateNext.Store(true)
+	request, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"late-initialize","version":"1.0.0"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	type initializeResult struct {
+		response *http.Response
+		err      error
+	}
+	initialized := make(chan initializeResult, 1)
+	go func() {
+		response, err := httpClient.Do(request)
+		initialized <- initializeResult{response: response, err: err}
+	}()
+	select {
+	case <-initializeEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("late initialize did not reach gated handler")
+	}
+
+	cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for countCLIServerSessions(service.Server) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("early shutdown sweep did not close sentinel session")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// The early sweep has now taken its snapshot and closed the sentinel. Let
+	// the already-active initialize register a session after that sweep.
+	releaseOnce.Do(func() { close(releaseInitialize) })
+
+	var lateSessionID string
+	select {
+	case result := <-initialized:
+		if result.err != nil {
+			t.Fatalf("late initialize request: %v", result.err)
+		}
+		_, _ = io.Copy(io.Discard, result.response.Body)
+		_ = result.response.Body.Close()
+		if result.response.StatusCode != http.StatusOK {
+			t.Fatalf("late initialize status = %d, want 200", result.response.StatusCode)
+		}
+		lateSessionID = result.response.Header.Get("Mcp-Session-Id")
+		if lateSessionID == "" {
+			t.Fatal("late initialize did not register an MCP session")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("late initialize did not complete")
+	}
+	select {
+	case err := <-served:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			t.Fatalf("serve HTTP: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("HTTP server did not finish shutdown")
+	}
+	if got := countCLIServerSessions(service.Server); got != 0 {
+		t.Fatalf("late session %q survived final shutdown sweep: %d session(s) remain before Service.Close", lateSessionID, got)
+	}
+	if backend.closed {
+		t.Fatal("backend closed before final MCP session verification")
+	}
+	if err := service.Close(); err != nil {
+		t.Fatalf("close service: %v", err)
+	}
 }
 
 func TestHTTPServeGracefulShutdownClosesStandaloneSSE(t *testing.T) {
