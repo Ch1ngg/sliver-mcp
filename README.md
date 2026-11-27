@@ -26,11 +26,14 @@ Download the archive matching the MCP **server** host, not the client host:
 | macOS arm64 | `sliver-mcp_<tag>_darwin_arm64.tar.gz` |
 | Windows amd64 | `sliver-mcp_<tag>_windows_amd64.zip` |
 
-Each GitHub Release also contains `SHA256SUMS`. Verify the downloaded archive before unpacking it:
+Each GitHub Release also contains `SHA256SUMS`, which lists all five archives. Verify only the archive you downloaded before unpacking it:
 
 ```sh
-shasum -a 256 -c SHA256SUMS                 # macOS; run in the download directory
-sha256sum -c SHA256SUMS                     # Linux
+# macOS: replace this example with the exact archive filename you downloaded.
+grep -F 'sliver-mcp_<tag>_darwin_arm64.tar.gz' SHA256SUMS | shasum -a 256 -c -
+
+# Linux: check downloaded archives and ignore entries for files not present.
+sha256sum --ignore-missing -c SHA256SUMS
 ```
 
 Unix archives contain `sliver-mcp`, `README.md`, and `LICENSE`; the Windows archive contains `sliver-mcp.exe` and those documents. Binaries are built without CGO and with `-trimpath -ldflags="-s -w"`. Tags matching `v*` run tests before building and publishing these assets. No Docker image is published.
@@ -210,7 +213,7 @@ There are two different filesystems:
 - **MCP-server-local paths:** `gui.cfg`, the state database, `WorkDir`, input assemblies/shellcode/DLLs, Nim outputs, evidence, dumps, screenshots, and download destinations. These paths are resolved on the machine running `sliver-mcp`, not on the MCP client's machine.
 - **Target-remote paths:** `path`, `remote_path`, registry paths, service names, and command arguments used with a session. These refer to the selected Sliver target.
 
-`save_to` and similar artifact outputs are relative to `WorkDir`; downloads default to `WorkDir/downloads`, screenshots to `WorkDir/screenshots`, and process dumps to `WorkDir/dumps`. Evidence defaults to `WorkDir/evidence/<session-id-prefix>`, and evasion output defaults below `WorkDir/evasion`. Artifact handling rejects resolved path and symlink escapes, including final-component symlinks. Omitting `save_to` for a small download returns base64 in the tool result; large downloads require a server-local artifact path. Downloaded files are written with mode `0600` where supported.
+`save_to` and similar artifact outputs are relative to `WorkDir`. For downloads, omitting `save_to` returns base64 for a small file or a size warning for a large file; it does not create a default download artifact. Large downloads require a server-local `save_to` path. Screenshots default to `WorkDir/screenshot.png`, and process dumps default to `WorkDir/procdump.dmp`. Evidence defaults to `WorkDir/evidence/<session-id-prefix>`, and evasion output defaults below `WorkDir/evasion`. Artifact handling rejects resolved path and symlink escapes, including final-component symlinks. Downloaded files are written with mode `0600` where supported.
 
 ## SQLite and secret handling
 
