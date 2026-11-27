@@ -222,7 +222,7 @@ func serveHTTPWithShutdownTimeout(ctx context.Context, listener net.Listener, se
 	case <-ctx.Done():
 	}
 
-	shutdownContext, cancel := context.WithTimeout(context.Background(), httpShutdownTimeout)
+	shutdownContext, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	shutdownErr := httpServer.Shutdown(shutdownContext)
 	if shutdownErr != nil {

@@ -491,8 +491,8 @@ func TestHTTPServeForcedCloseWaitsForLateInitializeHandler(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("initialize client did not finish")
 	}
-	if serveErr != nil && !errors.Is(serveErr, context.DeadlineExceeded) && !errors.Is(serveErr, http.ErrServerClosed) {
-		t.Fatalf("serve HTTP: %v", serveErr)
+	if !errors.Is(serveErr, context.DeadlineExceeded) {
+		t.Fatalf("serveHTTP error = %v, want Shutdown deadline exceeded as evidence of the forced Close branch", serveErr)
 	}
 	remaining := countCLIServerSessions(service.Server)
 	if returnedEarly || remaining != 0 {
