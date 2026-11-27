@@ -18,7 +18,7 @@ type stateAddTargetInput struct {
 	OS          string `json:"os,omitempty" jsonschema:"operating system"`
 	Domain      string `json:"domain,omitempty" jsonschema:"domain membership"`
 	AccessLevel string `json:"access_level,omitempty" jsonschema:"current access level (none/user/admin/system)"`
-	Notes       string `json:"notes,omitempty" jsonschema:"free-form notes"`
+	Notes       string `json:"notes,omitempty" jsonschema:"free-form notes; Chinese characters are temporarily unsupported"`
 }
 
 type stateAddCredInput struct {
