@@ -420,8 +420,23 @@ func TestSOCKSStreamProtocolAndCancellation(t *testing.T) {
 	rpc.mu.Lock()
 	closed := append([]uint64(nil), rpc.closedSocks...)
 	rpc.mu.Unlock()
-	if !reflect.DeepEqual(closed, []uint64{secondPayload.TunnelID}) {
-		t.Fatalf("CloseSocks IDs = %v, want %d", closed, secondPayload.TunnelID)
+	// The first connection may still be in the proxy's close snapshot when its
+	// terminal frame races with StopSOCKS. Both cleanup orders are valid, but
+	// the active second tunnel must always be closed exactly once.
+	closedCounts := map[uint64]int{}
+	for _, id := range closed {
+		closedCounts[id]++
+	}
+	if closedCounts[secondPayload.TunnelID] != 1 {
+		t.Fatalf("CloseSocks IDs = %v, want active tunnel %d exactly once", closed, secondPayload.TunnelID)
+	}
+	for id, count := range closedCounts {
+		if id != payload.TunnelID && id != secondPayload.TunnelID {
+			t.Fatalf("CloseSocks IDs = %v, unexpected tunnel %d", closed, id)
+		}
+		if count != 1 {
+			t.Fatalf("CloseSocks IDs = %v, tunnel %d closed %d times", closed, id, count)
+		}
 	}
 }
 
