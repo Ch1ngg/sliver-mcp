@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -184,8 +185,18 @@ func run(ctx context.Context, args []string, getenv func(string) string, userHom
 }
 
 func serveHTTP(ctx context.Context, listener net.Listener, server *mcp.Server, handler http.Handler, stderr io.Writer) error {
+	return serveHTTPWithShutdownTimeout(ctx, listener, server, handler, stderr, httpShutdownTimeout)
+}
+
+func serveHTTPWithShutdownTimeout(ctx context.Context, listener net.Listener, server *mcp.Server, handler http.Handler, stderr io.Writer, shutdownTimeout time.Duration) error {
+	var handlers sync.WaitGroup
+	trackedHandler := http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		handlers.Add(1)
+		defer handlers.Done()
+		handler.ServeHTTP(response, request)
+	})
 	httpServer := &http.Server{
-		Handler:           handler,
+		Handler:           trackedHandler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          log.New(stderr, "sliver-mcp HTTP: ", log.LstdFlags),
 	}
@@ -195,7 +206,10 @@ func serveHTTP(ctx context.Context, listener net.Listener, server *mcp.Server, h
 		}
 	}
 	httpServer.RegisterOnShutdown(closeSessions)
-	defer closeSessions()
+	defer func() {
+		handlers.Wait()
+		closeSessions()
+	}()
 
 	served := make(chan error, 1)
 	go func() { served <- httpServer.Serve(listener) }()
@@ -214,9 +228,11 @@ func serveHTTP(ctx context.Context, listener net.Listener, server *mcp.Server, h
 	if shutdownErr != nil {
 		shutdownErr = errors.Join(shutdownErr, httpServer.Close())
 	}
-	// RegisterOnShutdown terminates long-lived SSE streams early so Shutdown
-	// can finish. Sweep again afterward: an in-flight initialize may have
-	// registered a session after that early snapshot.
+	// Close does not wait for active handlers. Wait without a second timeout:
+	// returning while a handler is stuck would let Service.Close destroy its
+	// backend. Once every handler has exited, no initialize can register a
+	// session behind the final sweep.
+	handlers.Wait()
 	closeSessions()
 	serveErr := <-served
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {

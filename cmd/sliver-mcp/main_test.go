@@ -403,6 +403,109 @@ func TestHTTPServeFinalSweepClosesLateInitializingSession(t *testing.T) {
 	}
 }
 
+func TestHTTPServeForcedCloseWaitsForLateInitializeHandler(t *testing.T) {
+	backend := &cliTestBackend{}
+	service := mcpserver.New(mcpserver.Options{Backend: backend, WorkDir: t.TempDir()})
+	defer service.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseHandler := mcpserver.HTTPHandler(service.Server, "http-token")
+	gateNext := atomic.Bool{}
+	gateNext.Store(true)
+	initializeEntered := make(chan struct{})
+	initializeExited := make(chan struct{})
+	releaseInitialize := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(releaseInitialize) })
+	handler := http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if gateNext.CompareAndSwap(true, false) {
+			close(initializeEntered)
+			<-releaseInitialize
+			baseHandler.ServeHTTP(response, request.WithContext(context.WithoutCancel(request.Context())))
+			close(initializeExited)
+			return
+		}
+		baseHandler.ServeHTTP(response, request)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	shutdownTimeout := 25 * time.Millisecond
+	served := make(chan error, 1)
+	var diagnostics bytes.Buffer
+	go func() {
+		served <- serveHTTPWithShutdownTimeout(ctx, listener, service.Server, handler, &diagnostics, shutdownTimeout)
+	}()
+	endpoint := "http://" + listener.Addr().String() + "/mcp"
+	httpClient := &http.Client{Transport: cliAuthorizationTransport{token: "http-token"}}
+	request, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"forced-close-initialize","version":"1.0.0"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	requestDone := make(chan struct{})
+	go func() {
+		response, _ := httpClient.Do(request)
+		if response != nil {
+			_, _ = io.Copy(io.Discard, response.Body)
+			_ = response.Body.Close()
+		}
+		close(requestDone)
+	}()
+	select {
+	case <-initializeEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("initialize did not reach gated handler")
+	}
+
+	cancel()
+	returnedEarly := false
+	var serveErr error
+	select {
+	case serveErr = <-served:
+		returnedEarly = true
+		// Match run's deferred ownership: an early serveHTTP return permits
+		// Service.Close even though the initialize handler is still blocked.
+		_ = service.Close()
+	case <-time.After(shutdownTimeout + 100*time.Millisecond):
+	}
+	releaseOnce.Do(func() { close(releaseInitialize) })
+	select {
+	case <-initializeExited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("initialize handler did not exit after release")
+	}
+	if !returnedEarly {
+		select {
+		case serveErr = <-served:
+		case <-time.After(5 * time.Second):
+			t.Fatal("serveHTTP did not return after the initialize handler exited")
+		}
+	}
+	select {
+	case <-requestDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("initialize client did not finish")
+	}
+	if serveErr != nil && !errors.Is(serveErr, context.DeadlineExceeded) && !errors.Is(serveErr, http.ErrServerClosed) {
+		t.Fatalf("serve HTTP: %v", serveErr)
+	}
+	remaining := countCLIServerSessions(service.Server)
+	if returnedEarly || remaining != 0 {
+		t.Fatalf("forced Close lifecycle violation: serveHTTP returned before handler = %t, backend closed = %t, sessions after handler = %d", returnedEarly, backend.closed, remaining)
+	}
+	if backend.closed {
+		t.Fatal("backend closed before the handler and final session sweep completed")
+	}
+	if err := service.Close(); err != nil {
+		t.Fatalf("close service: %v", err)
+	}
+}
+
 func TestHTTPServeGracefulShutdownClosesStandaloneSSE(t *testing.T) {
 	backend := &cliTestBackend{}
 	service := mcpserver.New(mcpserver.Options{Backend: backend, WorkDir: t.TempDir()})
