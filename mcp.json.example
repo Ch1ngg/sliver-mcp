@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "sliver": {
+      "command": "sliver-mcp",
+      "args": [
+        "--transport",
+        "stdio",
+        "--config",
+        "/absolute/path/to/private/gui.cfg",
+        "--state-db",
+        "/absolute/path/to/private/engagement_state.db",
+        "--work-dir",
+        "/absolute/path/to/private/work"
+      ]
+    }
+  }
+}
