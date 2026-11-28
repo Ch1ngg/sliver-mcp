@@ -45,6 +45,9 @@ type Service struct {
 	mu        sync.Mutex
 	closed    bool
 	closers   []io.Closer
+
+	consoleMu    sync.Mutex
+	consolePages map[string]int
 }
 
 // New constructs a service and registers the implemented tools and resources.

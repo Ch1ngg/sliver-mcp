@@ -312,6 +312,7 @@ func (s *Service) killSession(ctx context.Context, _ *mcp.CallToolRequest, input
 	if err := s.killImplant(ctx, input.SessionID, ""); err != nil {
 		return textResult(fmt.Sprintf("Failed to kill session %s: %v", input.SessionID, err), true), nil, nil
 	}
+	s.clearConsoleCodePage(input.SessionID)
 	return textResult(fmt.Sprintf("Session %s killed.", input.SessionID), false), nil, nil
 }
 

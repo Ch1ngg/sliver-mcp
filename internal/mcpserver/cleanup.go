@@ -209,6 +209,7 @@ func (s *Service) fullCleanup(ctx context.Context, _ *mcp.CallToolRequest, _ emp
 	if len(report.Errors) > 0 {
 		report.Status = "cleanup completed with errors"
 	}
+	s.clearConsoleCodePages()
 	return jsonResult(report), nil, nil
 }
 

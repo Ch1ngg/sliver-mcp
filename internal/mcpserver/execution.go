@@ -183,30 +183,27 @@ func (e *executeStatusError) Error() string {
 }
 
 func (s *Service) executeOnSession(ctx context.Context, sessionID, exe string, args []string) (string, error) {
-	var result *sliverpb.Execute
-	rpcErr := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
-		var err error
-		result, err = rpc.Execute(ctx, &sliverpb.ExecuteReq{Path: exe, Args: args, Output: true, Request: sessionRequest(sessionID)})
-		return err
-	})
-	if rpcErr != nil {
-		return "", rpcErr
+	result, err := s.executeBytes(ctx, sessionID, exe, args)
+	if err != nil {
+		return "", err
 	}
-	if result == nil {
-		return "", fmt.Errorf("execute returned no response")
-	}
-	if err := embeddedResponseError(result.Response, nil); err != nil {
+	stdout, stdoutErr := s.decodeConsoleOutput(ctx, sessionID, result.Stdout)
+	stderr, stderrErr := s.decodeConsoleOutput(ctx, sessionID, result.Stderr)
+	if err := errors.Join(stdoutErr, stderrErr); err != nil {
+		if result.Status != 0 {
+			return "", fmt.Errorf("command exited with status %d; decode output: %w", result.Status, err)
+		}
 		return "", err
 	}
 	if result.Status != 0 {
-		return "", &executeStatusError{Status: result.Status, Stdout: string(result.Stdout), Stderr: string(result.Stderr)}
+		return "", &executeStatusError{Status: result.Status, Stdout: stdout, Stderr: stderr}
 	}
 	var parts []string
-	if len(result.Stdout) > 0 {
-		parts = append(parts, string(result.Stdout))
+	if stdout != "" {
+		parts = append(parts, stdout)
 	}
-	if len(result.Stderr) > 0 {
-		parts = append(parts, string(result.Stderr))
+	if stderr != "" {
+		parts = append(parts, stderr)
 	}
 	return strings.Join(parts, "\n"), nil
 }
@@ -222,27 +219,21 @@ func (s *Service) execute(ctx context.Context, _ *mcp.CallToolRequest, input exe
 	if err != nil {
 		return errorResult(err), nil, nil
 	}
-	var result *sliverpb.Execute
-	rpcErr := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
-		var err error
-		result, err = rpc.Execute(ctx, &sliverpb.ExecuteReq{Path: input.Exe, Args: args, Output: true, Request: sessionRequest(input.SessionID)})
-		return err
-	})
-	if rpcErr != nil {
-		return errorResult(rpcErr), nil, nil
+	result, err := s.executeBytes(ctx, input.SessionID, input.Exe, args)
+	if err != nil {
+		return errorResult(err), nil, nil
 	}
-	if result == nil {
-		return errorResult(fmt.Errorf("execute returned no response")), nil, nil
-	}
-	if err := embeddedResponseError(result.Response, nil); err != nil {
+	stdout, stdoutErr := s.decodeConsoleOutput(ctx, input.SessionID, result.Stdout)
+	stderr, stderrErr := s.decodeConsoleOutput(ctx, input.SessionID, result.Stderr)
+	if err := errors.Join(stdoutErr, stderrErr); err != nil {
 		return errorResult(err), nil, nil
 	}
 	var parts []string
-	if len(result.Stdout) > 0 {
-		parts = append(parts, "[stdout]\n"+string(result.Stdout))
+	if stdout != "" {
+		parts = append(parts, "[stdout]\n"+stdout)
 	}
-	if len(result.Stderr) > 0 {
-		parts = append(parts, "[stderr]\n"+string(result.Stderr))
+	if stderr != "" {
+		parts = append(parts, "[stderr]\n"+stderr)
 	}
 	if len(parts) == 0 {
 		return textResult("(command returned no output)", false), nil, nil
@@ -281,7 +272,10 @@ func (s *Service) executeAssembly(ctx context.Context, _ *mcp.CallToolRequest, i
 	if err := embeddedResponseError(result.Response, nil); err != nil {
 		return errorResult(err), nil, nil
 	}
-	output := string(result.Output)
+	output, err := s.decodeConsoleOutput(ctx, input.SessionID, result.Output)
+	if err != nil {
+		return errorResult(err), nil, nil
+	}
 	if output == "" {
 		output = "(assembly returned no output)"
 	}

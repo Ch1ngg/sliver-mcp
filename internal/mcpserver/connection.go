@@ -94,6 +94,7 @@ func (s *Service) reconnect(ctx context.Context, _ *mcp.CallToolRequest, _ empty
 		version, reconnectErr = s.backend.Reconnect(ctx)
 		return reconnectErr
 	})
+	s.clearConsoleCodePages()
 	if err != nil {
 		return errorResult(err), nil, nil
 	}
