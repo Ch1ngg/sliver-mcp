@@ -93,9 +93,9 @@ type sessionsStateOutput struct {
 }
 
 type sessionsOutput struct {
-	Count    int                `json:"count"`
-	Sessions []sessionOutput    `json:"sessions"`
-	Message  string             `json:"message,omitempty"`
+	Count    int                 `json:"count"`
+	Sessions []sessionOutput     `json:"sessions"`
+	Message  string              `json:"message,omitempty"`
 	StateDB  sessionsStateOutput `json:"state_db"`
 }
 
