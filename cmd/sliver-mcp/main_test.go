@@ -239,7 +239,7 @@ func TestStdioTransportRunsRealMCPServer(t *testing.T) {
 		t.Fatalf("call tool over stdio: %v; stderr = %q", err, stderr.String())
 	}
 	text, ok := result.Content[0].(*mcp.TextContent)
-	if !ok || !strings.Contains(text.Text, `"total_tools": 82`) {
+	if !ok || !strings.Contains(text.Text, `"total_tools": 83`) {
 		_ = session.Close()
 		t.Fatalf("unexpected stdio tool result: %#v", result.Content)
 	}

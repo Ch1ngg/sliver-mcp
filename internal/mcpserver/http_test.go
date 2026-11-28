@@ -125,8 +125,8 @@ func TestHTTPRawAndBearerAuthenticationRunRealTool(t *testing.T) {
 			if result.IsError {
 				t.Fatalf("sliver_help returned an error: %s", resultText(t, result))
 			}
-			if text := resultText(t, result); !strings.Contains(text, `"total_tools": 82`) {
-				t.Fatalf("sliver_help result did not come from the real 82-tool service: %s", text)
+			if text := resultText(t, result); !strings.Contains(text, `"total_tools": 83`) {
+				t.Fatalf("sliver_help result did not come from the real 83-tool service: %s", text)
 			}
 		})
 	}

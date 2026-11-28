@@ -22,6 +22,7 @@
     "sliver_execute_assembly",
     "sliver_execute_shellcode",
     "sliver_sideload",
+    "sliver_execute_bof",
     "sliver_get_system",
     "sliver_process_dump",
     "sliver_migrate",

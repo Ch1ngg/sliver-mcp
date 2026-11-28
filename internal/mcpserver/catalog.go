@@ -44,6 +44,7 @@ var helpCatalog = map[string][]helpCatalogEntry{
 		{Tool: "sliver_execute_assembly", Purpose: "Execute .NET assembly in-memory"},
 		{Tool: "sliver_execute_shellcode", Purpose: "Execute shellcode in-memory"},
 		{Tool: "sliver_sideload", Purpose: "DLL sideloading execution"},
+		{Tool: "sliver_execute_bof", Purpose: "Execute BOF/COFF object with packed arguments"},
 		{Tool: "sliver_get_system", Purpose: "Elevate to SYSTEM via named pipe impersonation"},
 		{Tool: "sliver_make_token", Purpose: "Create an access token from credentials"},
 		{Tool: "sliver_run_as", Purpose: "Run a command as another user"},
@@ -176,5 +177,5 @@ func (s *Service) help(_ context.Context, _ *mcp.CallToolRequest, input helpInpu
 }
 
 func (s *Service) registerCatalogTools() {
-	mcp.AddTool(s.Server, &mcp.Tool{Name: "sliver_help", Description: "Return the categorized index of all 82 Sliver MCP tools."}, s.help)
+	mcp.AddTool(s.Server, &mcp.Tool{Name: "sliver_help", Description: "Return the categorized index of all 83 Sliver MCP tools."}, s.help)
 }

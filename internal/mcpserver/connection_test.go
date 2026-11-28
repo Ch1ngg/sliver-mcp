@@ -135,7 +135,7 @@ func decodeInventoryResult(t *testing.T, result *mcp.CallToolResult) map[string]
 	return value
 }
 
-func TestConnectionRegistersExact82Tools(t *testing.T) {
+func TestConnectionRegistersExact83Tools(t *testing.T) {
 	backend := &inventoryBackend{rpc: &inventoryRPC{}}
 	client := connectInventoryClient(t, backend, nil)
 	tools, err := client.ListTools(context.Background(), nil)
@@ -146,7 +146,7 @@ func TestConnectionRegistersExact82Tools(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 	}
-	want := expected82ToolNames()
+	want := expected83ToolNames()
 	if len(names) != len(want) {
 		t.Fatalf("registered tools = %v, want exactly %d core tools", names, len(want))
 	}

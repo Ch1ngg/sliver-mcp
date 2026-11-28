@@ -1,12 +1,12 @@
-# Go Sliver MCP 82-Tool Specification
+# Go Sliver MCP 83-Tool Specification
 
 ## Goal
 
-Build a Go MCP server for the authorized Sliver 1.7.9 teamserver. It must expose the reference project's 82 legacy tools through both stdio and authenticated Streamable HTTP `/mcp`, with GitHub Actions CI and tagged releases.
+Build a Go MCP server for an authorized Sliver 1.7.9 teamserver. It must expose the reference project's 82 legacy tools plus `sliver_execute_bof` through both stdio and authenticated Streamable HTTP `/mcp`, with GitHub Actions CI and tagged releases.
 
 ## Tool boundary
 
-Implement exactly the 82 tools registered by the reference repository's root `server.py`. Do not implement the nine tools added only by `sliver_mcp/server.py`: ATT&CK coverage, multi-session orchestration, reporting, smart AD/network playbooks, or next-action recommendation. Keep one resource, `sliver://sessions`, returning live JSON session inventory.
+Implement the 82 tools registered by the reference repository's root `server.py`, plus the native `sliver_execute_bof` addition. Do not implement the nine tools added only by `sliver_mcp/server.py`: ATT&CK coverage, multi-session orchestration, reporting, smart AD/network playbooks, or next-action recommendation. Keep one resource, `sliver://sessions`, returning live JSON session inventory.
 
 ### Connection, listeners, and help — 9
 
@@ -20,9 +20,9 @@ Implement exactly the 82 tools registered by the reference repository's root `se
 
 `sliver_generate`, `sliver_regenerate_implant`, `sliver_implant_builds`.
 
-### Execution and token operations — 12
+### Execution and token operations — 13
 
-`sliver_execute`, `sliver_execute_assembly`, `sliver_execute_shellcode`, `sliver_sideload`, `sliver_get_system`, `sliver_make_token`, `sliver_run_as`, `sliver_impersonate`, `sliver_revert_to_self`, `sliver_migrate`, `sliver_terminate_process`, `sliver_process_dump`.
+`sliver_execute`, `sliver_execute_assembly`, `sliver_execute_shellcode`, `sliver_sideload`, `sliver_execute_bof`, `sliver_get_system`, `sliver_make_token`, `sliver_run_as`, `sliver_impersonate`, `sliver_revert_to_self`, `sliver_migrate`, `sliver_terminate_process`, `sliver_process_dump`.
 
 ### Filesystem — 8
 
@@ -64,7 +64,7 @@ Implement exactly the 82 tools registered by the reference repository's root `se
 
 `sliver_playbook_initial_recon`, `sliver_playbook_privesc_check`, `sliver_playbook_cred_harvest`, `sliver_playbook_persist_check`.
 
-Total: 82 tools. Tool names and argument meanings follow the reference project; output must be semantically equivalent rather than byte-for-byte identical. Failures return MCP tool results with `isError=true` and must not be hidden as successful empty responses.
+Total: 82 legacy tools plus `sliver_execute_bof`, for 83 tools. Tool names and argument meanings follow the reference project; output must be semantically equivalent rather than byte-for-byte identical. Failures return MCP tool results with `isError=true` and must not be hidden as successful empty responses.
 
 ## Architecture and dependencies
 
@@ -107,5 +107,5 @@ sliver-mcp --transport http --config /path/to/gui.cfg --listen 127.0.0.1:8080
 - CI on pull requests and `main`: tests, vet, and build.
 - Tags `v*`: tests plus stripped Linux amd64/arm64, macOS amd64/arm64, and Windows amd64 binaries, archives, SHA-256 checksums, and GitHub Release publication. No Docker image.
 - Pin action versions and use minimal workflow permissions; never place Sliver credentials in Actions.
-- Document installation, all 82 tools by category, both transports, client examples, token handling, state DB secrecy, external Nim requirement, local/remote paths, release assets, and authorized-use expectations.
+- Document installation, all 83 tools by category, both transports, client examples, token handling, state DB secrecy, external Nim requirement, local/remote paths, release assets, and authorized-use expectations.
 - Use GPL-3.0 because the resulting binary directly links Sliver's GPL-3.0 Go packages.

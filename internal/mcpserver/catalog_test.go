@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func expected82ToolNames() []string {
+func expected83ToolNames() []string {
 	return []string{
 		"sliver_status", "sliver_reconnect", "sliver_help", "sliver_jobs",
 		"sliver_start_https_listener", "sliver_start_http_listener", "sliver_start_dns_listener",
@@ -16,7 +16,7 @@ func expected82ToolNames() []string {
 		"sliver_sessions", "sliver_session_info", "sliver_beacons", "sliver_kill_session",
 		"sliver_kill_beacon", "sliver_rename_session", "sliver_rename_beacon",
 		"sliver_generate", "sliver_regenerate_implant", "sliver_implant_builds",
-		"sliver_execute", "sliver_execute_assembly", "sliver_execute_shellcode", "sliver_sideload",
+		"sliver_execute", "sliver_execute_assembly", "sliver_execute_shellcode", "sliver_sideload", "sliver_execute_bof",
 		"sliver_get_system", "sliver_make_token", "sliver_run_as", "sliver_impersonate",
 		"sliver_revert_to_self", "sliver_migrate", "sliver_terminate_process", "sliver_process_dump",
 		"sliver_ls", "sliver_cd", "sliver_pwd", "sliver_upload", "sliver_download",
@@ -39,7 +39,7 @@ func expected82ToolNames() []string {
 	}
 }
 
-func TestHelpCatalogContainsExactlyTheRegistered82Tools(t *testing.T) {
+func TestHelpCatalogContainsExactlyTheRegistered83Tools(t *testing.T) {
 	client := connectInventoryClient(t, &inventoryBackend{rpc: &inventoryRPC{}}, nil)
 	listed, err := client.ListTools(context.Background(), nil)
 	if err != nil {
@@ -54,11 +54,11 @@ func TestHelpCatalogContainsExactlyTheRegistered82Tools(t *testing.T) {
 		seen[tool.Name] = true
 		listedNames = append(listedNames, tool.Name)
 	}
-	wantNames := expected82ToolNames()
-	if len(wantNames) != 82 {
-		t.Fatalf("test catalog has %d names, want 82", len(wantNames))
+	wantNames := expected83ToolNames()
+	if len(wantNames) != 83 {
+		t.Fatalf("test catalog has %d names, want 83", len(wantNames))
 	}
-	if len(listedNames) != 82 {
+	if len(listedNames) != 83 {
 		t.Fatalf("SDK tools/list returned %d tools: %v", len(listedNames), listedNames)
 	}
 	for _, name := range wantNames {
@@ -68,11 +68,11 @@ func TestHelpCatalogContainsExactlyTheRegistered82Tools(t *testing.T) {
 	}
 
 	output := decodeInventoryResult(t, callInventoryTool(t, client, "sliver_help", nil))
-	if output["total_tools"] != float64(82) {
+	if output["total_tools"] != float64(83) {
 		t.Fatalf("help total_tools = %#v", output["total_tools"])
 	}
 	catalog := output["catalog"].(map[string]any)
-	catalogNames := make([]string, 0, 82)
+	catalogNames := make([]string, 0, 83)
 	for category, value := range catalog {
 		entries := value.([]any)
 		if len(entries) == 0 {
@@ -90,7 +90,7 @@ func TestHelpCatalogContainsExactlyTheRegistered82Tools(t *testing.T) {
 			}
 		}
 	}
-	if len(catalogNames) != 82 {
+	if len(catalogNames) != 83 {
 		t.Fatalf("help catalog has %d entries", len(catalogNames))
 	}
 	sort.Strings(catalogNames)

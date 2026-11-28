@@ -1,6 +1,6 @@
 # sliver-mcp
 
-`sliver-mcp` is a Go Model Context Protocol (MCP) server for an **authorized** Sliver 1.7.9 teamserver. It exposes the 82 legacy reference tools, the live `sliver://sessions` resource, stdio, and authenticated Streamable HTTP at `/mcp`.
+`sliver-mcp` is a Go Model Context Protocol (MCP) server for an **authorized** Sliver 1.7.9 teamserver. It exposes the 82 legacy reference tools plus `sliver_execute_bof` (83 tools total), the live `sliver://sessions` resource, stdio, and authenticated Streamable HTTP at `/mcp`.
 
 Use it only on systems and engagements where you have explicit permission. Many tools execute commands, change targets, handle credentials, generate implants, or destroy sessions and listener jobs. A successful connection is not authorization to invoke every tool.
 
@@ -136,7 +136,7 @@ For a real MCP client, configure its Streamable HTTP URL as `http://127.0.0.1:80
 
 SIGINT/SIGTERM triggers graceful HTTP shutdown. MCP sessions close before the shared Sliver backend; pivots, state, and the connection are then closed. This local shutdown is not target cleanup.
 
-## Tools (82)
+## Tools (83)
 
 Tool arguments and JSON schemas are available through MCP `tools/list`; `sliver_help` returns the same categorized index at runtime.
 
@@ -154,9 +154,11 @@ Tool arguments and JSON schemas are available through MCP `tools/list`; `sliver_
 
 `sliver_generate`, `sliver_regenerate_implant`, `sliver_implant_builds`.
 
-### Execution and token operations — 12
+### Execution and token operations — 13
 
-`sliver_execute`, `sliver_execute_assembly`, `sliver_execute_shellcode`, `sliver_sideload`, `sliver_get_system`, `sliver_make_token`, `sliver_run_as`, `sliver_impersonate`, `sliver_revert_to_self`, `sliver_migrate`, `sliver_terminate_process`, `sliver_process_dump`.
+`sliver_execute`, `sliver_execute_assembly`, `sliver_execute_shellcode`, `sliver_sideload`, `sliver_execute_bof`, `sliver_get_system`, `sliver_make_token`, `sliver_run_as`, `sliver_impersonate`, `sliver_revert_to_self`, `sliver_migrate`, `sliver_terminate_process`, `sliver_process_dump`.
+
+`sliver_execute_bof` executes a local `.o`/`.obj` through Sliver's native BOF path. `entry_point` defaults to `go`; `args_base64` must contain a complete packed BOF argument buffer, including the outer little-endian `uint32` length. Omitting it sends the standard four-byte empty argument buffer.
 
 ### Filesystem — 8
 

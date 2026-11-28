@@ -241,6 +241,15 @@ func (s *Service) execute(ctx context.Context, _ *mcp.CallToolRequest, input exe
 	return textResult(strings.Join(parts, "\n"), false), nil, nil
 }
 
+const defaultWindowsHostProcess = `c:\windows\system32\notepad.exe`
+
+func windowsHostProcess(process string) string {
+	if process == "" {
+		return defaultWindowsHostProcess
+	}
+	return process
+}
+
 func (s *Service) executeAssembly(ctx context.Context, _ *mcp.CallToolRequest, input executeAssemblyInput) (*mcp.CallToolResult, any, error) {
 	if err := validateRequired(input.SessionID, "session_id"); err != nil {
 		return errorResult(err), nil, nil
@@ -260,7 +269,7 @@ func (s *Service) executeAssembly(ctx context.Context, _ *mcp.CallToolRequest, i
 	var result *sliverpb.ExecuteAssembly
 	rpcErr := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
 		var err error
-		result, err = rpc.ExecuteAssembly(ctx, &sliverpb.ExecuteAssemblyReq{Assembly: data, Arguments: args, Process: input.Process, IsDLL: input.IsDLL, Request: sessionRequest(input.SessionID)})
+		result, err = rpc.ExecuteAssembly(ctx, &sliverpb.ExecuteAssemblyReq{Assembly: data, Arguments: args, Process: windowsHostProcess(input.Process), IsDLL: input.IsDLL, Request: sessionRequest(input.SessionID)})
 		return err
 	})
 	if rpcErr != nil {
@@ -340,7 +349,7 @@ func (s *Service) sideload(ctx context.Context, _ *mcp.CallToolRequest, input si
 	var result *sliverpb.Sideload
 	rpcErr := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
 		var err error
-		result, err = rpc.Sideload(ctx, &sliverpb.SideloadReq{Data: data, ProcessName: input.Process, Args: args, EntryPoint: input.EntryPoint, Request: sessionRequest(input.SessionID)})
+		result, err = rpc.Sideload(ctx, &sliverpb.SideloadReq{Data: data, ProcessName: windowsHostProcess(input.Process), Args: args, EntryPoint: input.EntryPoint, Kill: true, IsDLL: true, Request: sessionRequest(input.SessionID)})
 		return err
 	})
 	if rpcErr != nil {
@@ -410,7 +419,7 @@ func (s *Service) getSystem(ctx context.Context, _ *mcp.CallToolRequest, input g
 	var result *sliverpb.GetSystem
 	rpcErr := s.backend.Do(ctx, func(ctx context.Context, rpc rpcpb.SliverRPCClient) error {
 		var err error
-		result, err = rpc.GetSystem(ctx, &clientpb.GetSystemReq{HostingProcess: input.Process, Config: config, Request: sessionRequest(input.SessionID)})
+		result, err = rpc.GetSystem(ctx, &clientpb.GetSystemReq{HostingProcess: windowsHostProcess(input.Process), Config: config, Request: sessionRequest(input.SessionID)})
 		return err
 	})
 	if rpcErr != nil {
@@ -641,6 +650,7 @@ func (s *Service) registerExecutionTools() {
 	mcp.AddTool(s.Server, &mcp.Tool{Name: "sliver_execute_assembly", Description: "Execute a local .NET assembly in memory with OPSEC preflight."}, s.executeAssembly)
 	mcp.AddTool(s.Server, &mcp.Tool{Name: "sliver_execute_shellcode", Description: "Inject local shellcode with OPSEC preflight."}, s.executeShellcode)
 	mcp.AddTool(s.Server, &mcp.Tool{Name: "sliver_sideload", Description: "Sideload a local DLL with OPSEC preflight."}, s.sideload)
+	mcp.AddTool(s.Server, &mcp.Tool{Name: "sliver_execute_bof", Description: "Execute a local BOF object with packed arguments and OPSEC preflight."}, s.executeBOF)
 	mcp.AddTool(s.Server, &mcp.Tool{Name: "sliver_get_system", Description: "Attempt SYSTEM elevation with OPSEC preflight."}, s.getSystem)
 	mcp.AddTool(s.Server, &mcp.Tool{Name: "sliver_make_token", Description: "Create a Windows logon token with OPSEC preflight."}, s.makeToken)
 	mcp.AddTool(s.Server, &mcp.Tool{Name: "sliver_run_as", Description: "Execute a command as another user."}, s.runAs)
