@@ -36,10 +36,10 @@ type stateCredFilterInput struct {
 }
 
 type stateAddFindingInput struct {
-	Title         string `json:"title" jsonschema:"short finding title"`
-	Severity      string `json:"severity,omitempty" jsonschema:"severity (critical/high/medium/low/info)"`
-	Description   string `json:"description,omitempty" jsonschema:"detailed description"`
-	EvidencePath  string `json:"evidence_path,omitempty" jsonschema:"path to evidence"`
+	Title          string `json:"title" jsonschema:"short finding title"`
+	Severity       string `json:"severity,omitempty" jsonschema:"severity (critical/high/medium/low/info)"`
+	Description    string `json:"description,omitempty" jsonschema:"detailed description"`
+	EvidencePath   string `json:"evidence_path,omitempty" jsonschema:"path to evidence"`
 	TargetHostname string `json:"target_hostname,omitempty" jsonschema:"affected target hostname"`
 }
 
