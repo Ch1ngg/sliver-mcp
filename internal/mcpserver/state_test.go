@@ -36,7 +36,7 @@ func TestStateToolsRoundTrip(t *testing.T) {
 		t.Fatalf("add target result = %q", added)
 	}
 	updated := resultText(t, callInventoryTool(t, client, "sliver_state_add_target", map[string]any{
-		"hostname": "host", "ip": "", "os": "", "domain": "", "access_level": "user", "notes": "replacement",
+		"hostname": "host", "ip": "", "os": "", "domain": "", "access_level": "user", "notes": "中文备注",
 	}))
 	if !strings.HasPrefix(updated, "Updated target 'host' (id=") {
 		t.Fatalf("update target result = %q", updated)
@@ -47,7 +47,7 @@ func TestStateToolsRoundTrip(t *testing.T) {
 	}
 	var targets []map[string]any
 	decodeStateValue(t, callInventoryTool(t, client, "sliver_state_targets", nil), &targets)
-	if len(targets) != 2 || targets[0]["hostname"] != "host" || targets[0]["ip"] != "" || targets[0]["os"] != "" || targets[0]["domain"] != "" || targets[0]["notes"] != "replacement" || targets[1]["access_level"] != "none" {
+	if len(targets) != 2 || targets[0]["hostname"] != "host" || targets[0]["ip"] != "" || targets[0]["os"] != "" || targets[0]["domain"] != "" || targets[0]["notes"] != "中文备注" || targets[1]["access_level"] != "none" {
 		t.Fatalf("targets = %#v", targets)
 	}
 

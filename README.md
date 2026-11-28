@@ -148,7 +148,7 @@ Tool arguments and JSON schemas are available through MCP `tools/list`; `sliver_
 
 `sliver_sessions`, `sliver_session_info`, `sliver_beacons`, `sliver_kill_session`, `sliver_kill_beacon`, `sliver_rename_session`, `sliver_rename_beacon`.
 
-`sliver_sessions` can auto-register session hosts in the local state database. Session and beacon kill/rename tools change live state.
+`sliver_sessions` can auto-register session hosts in the local state database. Session and beacon kill/rename tools change live state. The `new_name` field of `sliver_rename_session` temporarily does not support Chinese characters.
 
 ### Implant generation — 3
 
@@ -189,8 +189,6 @@ SOCKS defaults to `127.0.0.1:1081`. Listener IDs and bind addresses are local MC
 ### Engagement state — 11
 
 `sliver_state_add_target`, `sliver_state_targets`, `sliver_state_auto_discover`, `sliver_state_add_cred`, `sliver_state_creds`, `sliver_state_add_finding`, `sliver_state_findings`, `sliver_state_log_access`, `sliver_state_summary`, `sliver_state_export`, `sliver_state_add_pivot`.
-
-The `notes` field of `sliver_state_add_target` temporarily does not support Chinese characters.
 
 ### Cleanup — 2
 

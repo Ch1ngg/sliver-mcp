@@ -30,7 +30,7 @@ type beaconIDInput struct {
 
 type renameSessionInput struct {
 	SessionID string `json:"session_id" jsonschema:"active session ID"`
-	NewName   string `json:"new_name" jsonschema:"new implant name"`
+	NewName   string `json:"new_name" jsonschema:"new implant name; Chinese characters are temporarily unsupported"`
 }
 
 type renameBeaconInput struct {
